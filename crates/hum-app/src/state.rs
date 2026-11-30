@@ -159,12 +159,7 @@ pub struct BoingPreset {
 
 /// The base parameters of a slot (before the saved changes).
 pub fn boing_base(slot: usize) -> hum_engine::boing::Params {
-    use hum_engine::boing;
-    if slot < boing::FACTORY.len() {
-        boing::factory(slot)
-    } else {
-        boing::GHANAPIANO
-    }
+    hum_engine::boing::slot_base(slot)
 }
 
 impl BoingPreset {
@@ -196,8 +191,8 @@ pub fn default_boing() -> Vec<Option<BoingPreset>> {
     use hum_engine::boing;
     (0..boing::SLOTS)
         .map(|slot| {
-            boing::FACTORY.get(slot).map(|(name, _)| BoingPreset {
-                name: (*name).to_owned(),
+            boing::factory_of(slot).map(|f| BoingPreset {
+                name: f.name.to_owned(),
                 ..BoingPreset::default()
             })
         })
@@ -494,7 +489,7 @@ impl Saved {
             if let Some(p) = self.boing[slot].as_mut() {
                 p.values.retain(|_, v| v.is_finite());
                 if p.name.trim().is_empty() {
-                    p.name = format!("My Boing {}", slot + 1);
+                    p.name = format!("My Synth {}", slot + 1);
                 }
                 p.name.truncate(40);
             }

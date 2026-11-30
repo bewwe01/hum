@@ -206,7 +206,7 @@ fn arrange(app: &mut HumApp, step: usize) {
             app.sheet = None;
             app.close_roll();
             app.tab = Tab::Play;
-            if let Some(i) = app.catalog.index_of("boing:0") {
+            if let Some(i) = app.catalog.index_of("boing:12") {
                 app.select_sound(i);
             }
             app.boing_open = true;

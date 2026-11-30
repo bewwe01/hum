@@ -71,7 +71,7 @@ pub enum Sheet {
     BeatStyle,
     /// Piano roll helpers (quantize, chords, loop length...).
     RollTools,
-    /// BOING SYNTH presets: choose, save, rename, reset.
+    /// Synth presets: choose, save, rename, reset.
     BoingPresets,
     /// Loop length for a first, drawn layer.
     NewLayer,
@@ -105,7 +105,7 @@ pub struct HumApp {
     pub(crate) roll_mode: bool,
     /// The piano roll, when open.
     pub(crate) roll: Option<crate::screens::RollUi>,
-    /// The BOING SYNTH editor is open, on this section.
+    /// The Synth editor is open, on this section.
     pub(crate) boing_open: bool,
     pub(crate) boing_section: usize,
     /// Last knob tapped and when (double tap resets it).
@@ -978,7 +978,7 @@ impl HumApp {
             Sheet::ConfirmClearAll => "Clear all layers?",
             Sheet::BeatStyle => "Beat styles",
             Sheet::RollTools => "Tools",
-            Sheet::BoingPresets => "Boing presets",
+            Sheet::BoingPresets => "Synth presets",
             Sheet::NewLayer => "Draw a layer",
             Sheet::Layer(_) => "",
         };

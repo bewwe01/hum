@@ -193,8 +193,10 @@ impl Catalog {
             items,
             soundfont_loaded: false,
         };
-        for (slot, (name, _)) in boing::FACTORY.iter().enumerate() {
-            catalog.items.push(boing_instrument(slot, name));
+        for (i, f) in boing::FACTORY.iter().enumerate() {
+            catalog
+                .items
+                .push(boing_instrument(boing::factory_slot(i), f.name));
         }
         catalog.sort();
         catalog
@@ -238,11 +240,10 @@ impl Catalog {
 
     /// Show the user's BOING SYNTH presets (slot and name).
     pub fn set_boing_user(&mut self, presets: &[(usize, String)]) {
-        let factory = boing::FACTORY.len();
         self.items
-            .retain(|i| parse_boing(&i.key).is_none_or(|slot| slot < factory));
+            .retain(|i| parse_boing(&i.key).is_none_or(|slot| boing::factory_of(slot).is_some()));
         for (slot, name) in presets {
-            if *slot >= factory && *slot < boing::SLOTS {
+            if boing::USER_SLOTS.contains(slot) {
                 self.items.push(boing_instrument(*slot, name));
             }
         }
@@ -283,11 +284,19 @@ fn boing_instrument(slot: usize, name: &str) -> Instrument {
     Instrument {
         key: boing_key(slot),
         name: name.to_owned(),
-        group: Group::Boing,
+        // The boing sounds have their own group; classic and the user's
+        // own Synth sounds are in Synth.
+        group: match boing::factory_of(slot).map(|f| f.family) {
+            Some(boing::Family::Boing) => Group::Boing,
+            _ => Group::Synth,
+        },
         sound: boing::BASE + slot as SoundId,
         wave: Wave::Saw,
         reverb: 0.3,
-        low: true,
+        low: matches!(
+            boing::factory_of(slot),
+            Some(f) if f.family == boing::Family::Boing || f.name.contains("Bass") || f.name.contains("Acid")
+        ),
         drums: false,
     }
 }
@@ -305,7 +314,8 @@ mod tests {
         assert!(!is_valid_key("gm:3:200") && !is_valid_key("Nope"));
         assert_eq!(sound_for_key("boing:0"), Some(boing::BASE));
         assert_eq!(key_for_sound(boing::BASE + 5), "boing:5");
-        assert!(!is_valid_key("boing:8"));
+        assert!(is_valid_key("boing:8"));
+        assert!(!is_valid_key("boing:24"));
         let mut c = Catalog::new();
         assert_eq!(c.get("boing:0").name, "GHANAPIANO");
         c.set_boing_user(&[(5, "Mine".into())]);

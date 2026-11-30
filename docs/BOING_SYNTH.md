@@ -1,4 +1,10 @@
-# BOING SYNTH and the GHANAPIANO preset
+# Synth (BOING SYNTH) and the GHANAPIANO preset
+
+> Since 0.8 this instrument is simply called **Synth**. It gained a
+> detuned second oscillator, glide, vibrato and a chorus send, ten classic
+> analog factory sounds, and it opens for any sound (see the README). The
+> analysis below is unchanged: GHANAPIANO does not use the new controls,
+> so it sounds as before.
 
 BOING SYNTH is a dedicated, fully editable instrument in Hum's engine
 (`crates/hum-engine/src/boing.rs`). Its reference-matched preset,

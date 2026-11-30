@@ -46,7 +46,7 @@ fn main() {
                 sets.push((i, v.parse().expect("value")));
             }
             "--list" => {
-                let v = boing::factory(usize::from(slot));
+                let v = boing::slot_base(usize::from(slot));
                 for (i, d) in PARAMS.iter().enumerate() {
                     println!(
                         "{:12} {:>9.3}  ({} .. {})  {}",

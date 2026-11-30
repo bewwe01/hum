@@ -1,11 +1,12 @@
-//! BOING SYNTH: a dedicated, fully editable instrument for bouncy,
-//! pitch-swept, resonant "boing" sounds.
+//! Synth (first built as BOING SYNTH): a fully editable subtractive / FM
+//! instrument. Its factory sounds are the bouncy, pitch-swept "boing"
+//! sounds and classic analog synth sounds.
 //!
 //! Signal path per voice:
 //!
 //! ```text
 //! oscillator (sine/tri/saw/square, phase-modulated by an FM operator)
-//!   + sine layer + sub  ->  filter (LP 24 dB / BP / HP, own envelope)
+//!   + detuned second oscillator + sine layer + sub (glide, vibrato)  ->  filter (LP 24 dB / BP / HP, own envelope)
 //!   -> body (peaking resonance) -> notch  ->  amp envelope
 //!   + transient (pitched click + tuned noise)
 //!   -> drive -> distortion -> soft clip -> DC blocker -> pan
@@ -23,8 +24,9 @@
 use crate::dsp::{self, flush, Rng, Svf, PI, TAU};
 use crate::voice::{Buses, Macros, MAX_BLOCK};
 
-/// Editable parameter slots (each one is a sound).
-pub const SLOTS: usize = 8;
+/// Editable parameter slots (each one is a sound): factory presets and
+/// the user's own (see [`USER_SLOTS`]).
+pub const SLOTS: usize = 24;
 /// Sound id of slot 0; slot `i` is `BASE + i` (below the SoundFont range).
 pub const BASE: u16 = 1000;
 /// Factory presets in slots 0..FACTORY.len(); the rest hold user presets.
@@ -51,6 +53,7 @@ pub enum Unit {
     Octaves,
     Ratio,
     Cycles,
+    Cents,
     Choice,
 }
 
@@ -132,14 +135,22 @@ pub mod p {
     pub const REVERB: usize = 47;
     pub const DELAY: usize = 48;
     pub const VOLUME: usize = 49;
+    pub const OSC2_LEVEL: usize = 50;
+    pub const OSC2_DETUNE: usize = 51;
+    pub const OSC2_OCT: usize = 52;
+    pub const GLIDE: usize = 53;
+    pub const VIB_DEPTH: usize = 54;
+    pub const VIB_RATE: usize = 55;
+    pub const CHORUS: usize = 56;
 }
 
-pub const PARAM_COUNT: usize = 50;
+pub const PARAM_COUNT: usize = 57;
 pub type Params = [f32; PARAM_COUNT];
 
 const WAVES: &[&str] = &["Sine", "Tri", "Saw", "Square"];
 const MOD_WAVES: &[&str] = &["Sine", "Tri"];
 const MODES: &[&str] = &["Low", "Band", "High"];
+const OCTAVES: &[&str] = &["-1", "0", "+1"];
 
 const fn def(
     key: &'static str,
@@ -240,6 +251,14 @@ pub static PARAMS: [ParamDef; PARAM_COUNT] = [
     def("reverb", "Room", 6, 0.0, 1.0, Percent, false),
     def("delay", "Delay", 6, 0.0, 1.0, Percent, false),
     def("volume", "Volume", 6, 0.0, 1.5, Percent, false),
+    // Added for classic analog sounds (keys keep older presets valid).
+    def("osc2_level", "Osc 2", 0, 0.0, 1.0, Percent, false),
+    def("osc2_detune", "Detune", 0, 0.0, 50.0, Cents, false),
+    choice("osc2_oct", "Osc 2 octave", 0, OCTAVES),
+    def("glide", "Glide", 2, 0.0, 1.0, Seconds, false),
+    def("vib_depth", "Vibrato", 2, 0.0, 1.0, Semitones, false),
+    def("vib_rate", "Vib rate", 2, 0.5, 12.0, Hz, true),
+    def("chorus", "Chorus", 6, 0.0, 1.0, Percent, false),
 ];
 
 /// GHANAPIANO: the reference-matched preset (see the README for how it was
@@ -296,13 +315,125 @@ pub const GHANAPIANO: Params = {
     v[p::REVERB] = 0.12;
     v[p::DELAY] = 0.0;
     v[p::VOLUME] = 1.0;
+    v[p::OSC2_LEVEL] = 0.0;
+    v[p::OSC2_DETUNE] = 7.0;
+    v[p::OSC2_OCT] = 1.0;
+    v[p::GLIDE] = 0.0;
+    v[p::VIB_DEPTH] = 0.0;
+    v[p::VIB_RATE] = 5.5;
+    v[p::CHORUS] = 0.0;
     v
 };
 
-/// Factory presets: name and the parameters that differ from GHANAPIANO.
-pub const FACTORY: [(&str, &[(usize, f32)]); 4] = [
-    ("GHANAPIANO", &[]),
-    (
+/// A plain analog-style starting point: saw through a low-pass, no pitch
+/// sweep, body, notch or transient. The classic sounds build on it.
+pub const ANALOG: Params = {
+    let mut v = GHANAPIANO;
+    v[p::OSC_LEVEL] = 0.7;
+    v[p::SINE] = 0.0;
+    v[p::FM_AMOUNT] = 0.0;
+    v[p::P_START_TIME] = 0.01;
+    v[p::P_DEPTH] = 0.0;
+    v[p::P_ATTACK] = 0.0;
+    v[p::F_CUTOFF] = 2000.0;
+    v[p::F_RES] = 0.2;
+    v[p::F_DECAY] = 0.4;
+    v[p::F_TRACK] = 0.5;
+    v[p::BODY_GAIN] = 0.0;
+    v[p::NOTCH_DEPTH] = 0.0;
+    v[p::A_ATTACK] = 0.005;
+    v[p::A_DECAY] = 0.4;
+    v[p::A_SUSTAIN] = 0.8;
+    v[p::A_RELEASE] = 0.3;
+    v[p::A_CURVE] = 0.5;
+    v[p::VELOCITY] = 0.5;
+    v[p::T_LEVEL] = 0.0;
+    v[p::DRIVE] = 0.0;
+    v[p::REVERB] = 0.15;
+    v[p::VOLUME] = 0.8;
+    v
+};
+
+/// Where a factory preset shows up in Sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// The reference-matched "boing" sounds.
+    Boing,
+    /// Classic analog synth sounds.
+    Classic,
+}
+
+/// A factory preset: a base and the parameters that differ from it.
+pub struct Factory {
+    pub name: &'static str,
+    pub family: Family,
+    pub values: &'static [(usize, f32)],
+}
+
+const fn boing(name: &'static str, values: &'static [(usize, f32)]) -> Factory {
+    Factory {
+        name,
+        family: Family::Boing,
+        values,
+    }
+}
+
+const fn classic(name: &'static str, values: &'static [(usize, f32)]) -> Factory {
+    Factory {
+        name,
+        family: Family::Classic,
+        values,
+    }
+}
+
+/// Slots of the user's own presets. (Slots 0-3 held the first factory
+/// presets and 4-7 the user's before the classic sounds came; those stay
+/// where they were so saved presets keep their place.)
+pub const USER_SLOTS: [usize; 10] = [4, 5, 6, 7, 18, 19, 20, 21, 22, 23];
+
+/// The factory preset in a slot, if it holds one.
+pub fn factory_of(slot: usize) -> Option<&'static Factory> {
+    match slot {
+        0..=3 => FACTORY.get(slot),
+        8..=17 => FACTORY.get(slot - 4),
+        _ => None,
+    }
+}
+
+/// The slot of factory preset `index`.
+pub fn factory_slot(index: usize) -> usize {
+    if index < 4 {
+        index
+    } else {
+        index + 4
+    }
+}
+
+/// The parameters a slot starts from: its factory preset, or GHANAPIANO
+/// for a user slot (user presets store their changes from it).
+pub fn slot_base(slot: usize) -> Params {
+    match factory_of(slot) {
+        Some(f) => {
+            let mut v = if f.family == Family::Boing {
+                GHANAPIANO
+            } else {
+                ANALOG
+            };
+            for &(i, x) in f.values.iter() {
+                v[i] = x;
+            }
+            v
+        }
+        None => GHANAPIANO,
+    }
+}
+
+/// Factory presets: the four boing sounds (on GHANAPIANO), then the
+/// classic analog sounds (on [`ANALOG`]), in the style of 1970s-80s
+/// polysynths, monosynths and bass machines.
+pub const FACTORY: [Factory; 14] = [
+    boing("GHANAPIANO", &[]),
+    boing(
         "Boing Deep",
         &[
             (p::SINE, 0.35),
@@ -320,7 +451,7 @@ pub const FACTORY: [(&str, &[(usize, f32)]); 4] = [
             (p::VOLUME, 0.68),
         ],
     ),
-    (
+    boing(
         "Boing Hard",
         &[
             (p::FM_AMOUNT, 1.8),
@@ -340,7 +471,7 @@ pub const FACTORY: [(&str, &[(usize, f32)]); 4] = [
             (p::VOLUME, 0.52),
         ],
     ),
-    (
+    boing(
         "Boing Soft",
         &[
             (p::WAVE, 1.0),
@@ -362,15 +493,257 @@ pub const FACTORY: [(&str, &[(usize, f32)]); 4] = [
             (p::VOLUME, 0.95),
         ],
     ),
+    // Big brass stabs: two detuned saws, a filter that opens and settles.
+    classic(
+        "Analog Brass",
+        &[
+            (p::OSC2_LEVEL, 0.6),
+            (p::OSC2_DETUNE, 9.0),
+            (p::F_CUTOFF, 700.0),
+            (p::F_RES, 0.15),
+            (p::F_ENV, 2.2),
+            (p::F_DECAY, 0.45),
+            (p::A_ATTACK, 0.035),
+            (p::A_DECAY, 0.5),
+            (p::A_SUSTAIN, 0.85),
+            (p::A_RELEASE, 0.35),
+            (p::CHORUS, 0.25),
+            (p::REVERB, 0.2),
+        ],
+    ),
+    // The lush 80s pad: saw and sub through a soft filter, heavy chorus.
+    classic(
+        "Chorus Pad",
+        &[
+            (p::SUB, 0.35),
+            (p::F_CUTOFF, 1300.0),
+            (p::F_RES, 0.12),
+            (p::F_ENV, 0.6),
+            (p::F_DECAY, 1.2),
+            (p::A_ATTACK, 0.55),
+            (p::A_SUSTAIN, 0.9),
+            (p::A_RELEASE, 1.3),
+            (p::CHORUS, 0.85),
+            (p::REVERB, 0.35),
+            (p::VOLUME, 0.68),
+        ],
+    ),
+    // A string machine: an octave of detuned saws, slow attack, ensemble.
+    classic(
+        "String Machine",
+        &[
+            (p::OSC2_LEVEL, 0.55),
+            (p::OSC2_DETUNE, 14.0),
+            (p::OSC2_OCT, 2.0),
+            (p::F_CUTOFF, 3200.0),
+            (p::F_RES, 0.05),
+            (p::F_TRACK, 0.3),
+            (p::A_ATTACK, 0.3),
+            (p::A_SUSTAIN, 0.95),
+            (p::A_RELEASE, 0.9),
+            (p::VIB_DEPTH, 0.08),
+            (p::VIB_RATE, 5.0),
+            (p::CHORUS, 1.0),
+            (p::REVERB, 0.3),
+            (p::VOLUME, 0.6),
+        ],
+    ),
+    // The classic three-oscillator mono bass: fat, a snappy filter.
+    classic(
+        "Fat Bass",
+        &[
+            (p::OSC2_LEVEL, 0.7),
+            (p::OSC2_DETUNE, 6.0),
+            (p::OSC2_OCT, 0.0),
+            (p::SUB, 0.3),
+            (p::F_CUTOFF, 280.0),
+            (p::F_RES, 0.35),
+            (p::F_ENV, 2.6),
+            (p::F_DECAY, 0.25),
+            (p::F_TRACK, 0.4),
+            (p::A_DECAY, 0.35),
+            (p::A_SUSTAIN, 0.7),
+            (p::A_RELEASE, 0.12),
+            (p::DRIVE, 0.2),
+            (p::REVERB, 0.05),
+        ],
+    ),
+    // A singing mono lead with glide and delayed vibrato.
+    classic(
+        "Mono Lead",
+        &[
+            (p::OSC2_LEVEL, 0.5),
+            (p::OSC2_DETUNE, 5.0),
+            (p::F_CUTOFF, 1600.0),
+            (p::F_RES, 0.4),
+            (p::F_ENV, 1.2),
+            (p::F_DECAY, 0.35),
+            (p::A_SUSTAIN, 0.9),
+            (p::A_RELEASE, 0.25),
+            (p::GLIDE, 0.07),
+            (p::VIB_DEPTH, 0.25),
+            (p::VIB_RATE, 5.5),
+            (p::DRIVE, 0.15),
+            (p::DELAY, 0.2),
+            (p::VOLUME, 0.72),
+        ],
+    ),
+    // A squelchy acid bassline: high resonance, a fast envelope, slides.
+    classic(
+        "Acid Line",
+        &[
+            (p::F_CUTOFF, 320.0),
+            (p::F_RES, 0.85),
+            (p::F_ENV, 3.0),
+            (p::F_DECAY, 0.18),
+            (p::F_TRACK, 0.3),
+            (p::A_DECAY, 0.28),
+            (p::A_SUSTAIN, 0.45),
+            (p::A_RELEASE, 0.08),
+            (p::GLIDE, 0.06),
+            (p::DRIVE, 0.3),
+            (p::REVERB, 0.05),
+        ],
+    ),
+    // A screaming, overdriven resonant filter.
+    classic(
+        "Growl",
+        &[
+            (p::OSC2_LEVEL, 0.4),
+            (p::OSC2_DETUNE, 3.0),
+            (p::OSC2_OCT, 0.0),
+            (p::F_CUTOFF, 550.0),
+            (p::F_RES, 0.9),
+            (p::F_ENV, 2.0),
+            (p::F_DECAY, 0.3),
+            (p::A_SUSTAIN, 0.75),
+            (p::A_RELEASE, 0.2),
+            (p::DRIVE, 0.55),
+            (p::DIST, 0.15),
+            (p::VOLUME, 0.7),
+        ],
+    ),
+    // Polyphonic square-wave keys with a plucky filter and ensemble.
+    classic(
+        "Poly Keys",
+        &[
+            (p::WAVE, 3.0),
+            (p::OSC2_LEVEL, 0.35),
+            (p::OSC2_DETUNE, 8.0),
+            (p::F_CUTOFF, 1500.0),
+            (p::F_RES, 0.15),
+            (p::F_ENV, 1.5),
+            (p::F_DECAY, 0.5),
+            (p::A_DECAY, 1.2),
+            (p::A_SUSTAIN, 0.35),
+            (p::A_RELEASE, 0.45),
+            (p::CHORUS, 0.5),
+            (p::REVERB, 0.2),
+            (p::VOLUME, 0.62),
+        ],
+    ),
+    // A pad whose filter sweeps down slowly from bright.
+    classic(
+        "Dream Sweep",
+        &[
+            (p::OSC2_LEVEL, 0.6),
+            (p::OSC2_DETUNE, 16.0),
+            (p::F_CUTOFF, 380.0),
+            (p::F_RES, 0.45),
+            (p::F_ENV, 3.2),
+            (p::F_DECAY, 2.0),
+            (p::A_ATTACK, 0.4),
+            (p::A_SUSTAIN, 0.9),
+            (p::A_RELEASE, 1.6),
+            (p::CHORUS, 0.6),
+            (p::REVERB, 0.45),
+            (p::VOLUME, 0.66),
+        ],
+    ),
+    // A round, warm triangle bass with a sub.
+    classic(
+        "Round Bass",
+        &[
+            (p::WAVE, 1.0),
+            (p::SUB, 0.5),
+            (p::F_CUTOFF, 900.0),
+            (p::F_RES, 0.1),
+            (p::F_TRACK, 0.2),
+            (p::A_DECAY, 0.6),
+            (p::A_SUSTAIN, 0.75),
+            (p::A_RELEASE, 0.15),
+            (p::DRIVE, 0.1),
+            (p::REVERB, 0.0),
+            (p::VOLUME, 0.67),
+        ],
+    ),
 ];
 
-pub fn factory(index: usize) -> Params {
-    let mut v = GHANAPIANO;
-    if let Some((_, overrides)) = FACTORY.get(index) {
-        for &(i, x) in overrides.iter() {
-            v[i] = x;
+/// An editable Synth version of one of Hum's built-in synth sounds: the
+/// closest settings this instrument has (oscillators, filter, envelopes,
+/// glide, vibrato, effects). It is an approximation, not a copy.
+pub fn from_preset(pr: &crate::preset::Preset) -> Params {
+    use crate::preset::{FilterMode, LfoDest, Wave};
+    let wave_index = |w: Wave| match w {
+        Wave::Sine => 0.0,
+        Wave::Triangle => 1.0,
+        Wave::Saw | Wave::Noise => 2.0,
+        Wave::Square => 3.0,
+    };
+    let mut v = ANALOG;
+    let [o1, o2, _] = pr.osc;
+    v[p::WAVE] = wave_index(o1.wave);
+    v[p::OSC_LEVEL] = o1.level.clamp(0.0, 1.0) * 0.7;
+    v[p::TUNE] = f32::from(o1.octave) * 12.0;
+    if o2.level > 0.0 {
+        v[p::OSC2_LEVEL] = o2.level.clamp(0.0, 1.0) * 0.7;
+        v[p::OSC2_DETUNE] = (o2.detune - o1.detune).abs().min(50.0);
+        v[p::OSC2_OCT] = f32::from((o2.octave - o1.octave).clamp(-1, 1) + 1);
+    } else if pr.unison > 1 {
+        // Unison: a detuned second oscillator gets close.
+        v[p::OSC2_LEVEL] = v[p::OSC_LEVEL];
+        v[p::OSC2_DETUNE] = pr.spread.clamp(4.0, 30.0);
+    }
+    v[p::SUB] = pr.sub.clamp(0.0, 1.0);
+    if pr.fm_index > 0.0 {
+        v[p::FM_AMOUNT] = pr.fm_index.min(8.0);
+        v[p::FM_RATIO] = pr.fm_ratio.clamp(0.5, 8.0);
+        if pr.fm_decay > 0.0 {
+            v[p::FM_DECAY] = pr.fm_decay.clamp(0.005, 2.0);
+            v[p::FM_SUSTAIN] = 0.0;
+        } else {
+            v[p::FM_SUSTAIN] = 1.0;
         }
     }
+    let f = pr.filter;
+    v[p::F_MODE] = match f.mode {
+        FilterMode::LowPass => 0.0,
+        FilterMode::BandPass | FilterMode::Formant => 1.0,
+        FilterMode::HighPass => 2.0,
+    };
+    v[p::F_CUTOFF] = f.cutoff.clamp(40.0, 12_000.0);
+    v[p::F_RES] = f.resonance.clamp(0.0, 1.0);
+    v[p::F_TRACK] = f.key_track.clamp(0.0, 1.0);
+    v[p::F_ENV] = f.env.clamp(-4.0, 4.0);
+    v[p::F_DECAY] = pr.fenv.d.clamp(0.005, 2.0);
+    v[p::A_ATTACK] = pr.amp.a.clamp(0.0005, 1.0);
+    v[p::A_DECAY] = pr.amp.d.clamp(0.01, 4.0);
+    v[p::A_SUSTAIN] = pr.amp.s.clamp(0.0, 1.0);
+    v[p::A_RELEASE] = pr.amp.r.clamp(0.005, 4.0);
+    if pr.pitch_env != 0.0 {
+        v[p::P_START] = pr.pitch_env.clamp(-48.0, 48.0);
+        v[p::P_START_TIME] = pr.pitch_time.clamp(0.001, 1.0);
+    }
+    if pr.lfo.dest == LfoDest::Pitch && pr.lfo.depth > 0.0 {
+        v[p::VIB_DEPTH] = pr.lfo.depth.clamp(0.0, 1.0);
+        v[p::VIB_RATE] = pr.lfo.rate.clamp(0.5, 12.0);
+    }
+    v[p::GLIDE] = pr.glide.clamp(0.0, 1.0);
+    v[p::DRIVE] = pr.drive.clamp(0.0, 1.0);
+    v[p::T_LEVEL] = (pr.click * 0.5).clamp(0.0, 1.0);
+    v[p::CHORUS] = pr.chorus.clamp(0.0, 1.0);
+    v[p::DELAY] = pr.delay.clamp(0.0, 1.0);
+    v[p::REVERB] = pr.reverb.clamp(0.0, 1.0);
     v
 }
 
@@ -551,6 +924,8 @@ struct Start {
     part: u8,
     note: u8,
     velocity: f32,
+    /// Semitones from the part's previous note (glide), 0 for none.
+    glide_from: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -573,6 +948,10 @@ struct BVoice {
     mod_phase: f32,
     tr_phase: f32,
     tr_lp: f32,
+    osc2_phase: f32,
+    vib_phase: f32,
+    /// Glide: semitones still to slide (decays to 0).
+    glide: f32,
     rng: Rng,
     filt: [Svf; 2],
     body: BiquadState,
@@ -609,6 +988,9 @@ impl BVoice {
             mod_phase: 0.0,
             tr_phase: 0.0,
             tr_lp: 0.0,
+            osc2_phase: 0.0,
+            vib_phase: 0.0,
+            glide: 0.0,
             rng: Rng::new(seed),
             filt: [Svf::default(); 2],
             body: BiquadState::default(),
@@ -640,6 +1022,9 @@ impl BVoice {
         self.mod_phase = 0.0;
         self.tr_phase = 0.0;
         self.tr_lp = 0.0;
+        self.osc2_phase = params[p::PHASE] + 0.25;
+        self.vib_phase = 0.0;
+        self.glide = s.glide_from;
         self.filt = [Svf::default(); 2];
         self.body = BiquadState::default();
         self.notch = BiquadState::default();
@@ -688,6 +1073,8 @@ pub struct BoingSynth {
     comp: [Comp; LANES],
     used: [bool; SLOTS],
     lane_used: [bool; LANES],
+    /// Last note played on each part (for glide).
+    last_note: [f32; 32],
 }
 
 /// Output buses the engine can route a part to (the mix, then one per loop
@@ -698,8 +1085,8 @@ const LANES: usize = SLOTS * ROUTES;
 impl BoingSynth {
     pub fn new(sample_rate: f32) -> Box<Self> {
         let mut params = [GHANAPIANO; SLOTS];
-        for (i, slot) in params.iter_mut().enumerate().take(FACTORY.len()) {
-            *slot = factory(i);
+        for (i, slot) in params.iter_mut().enumerate() {
+            *slot = slot_base(i);
         }
         let mut voices = [BVoice::new(1); VOICES];
         for (i, v) in voices.iter_mut().enumerate() {
@@ -714,6 +1101,7 @@ impl BoingSynth {
             comp: [Comp::default(); LANES],
             used: [false; SLOTS],
             lane_used: [false; LANES],
+            last_note: [-1.0; 32],
         })
     }
 
@@ -728,11 +1116,20 @@ impl BoingSynth {
     }
 
     pub fn note_on(&mut self, slot: usize, part: u8, note: u8, velocity: u8, age: u64) {
+        let slot = slot.min(SLOTS - 1);
+        let last = &mut self.last_note[usize::from(part) % 32];
+        let glide_from = if *last >= 0.0 && self.params[slot][p::GLIDE] > 0.001 {
+            *last - f32::from(note)
+        } else {
+            0.0
+        };
+        *last = f32::from(note);
         let start = Start {
-            slot: slot.min(SLOTS - 1),
+            slot,
             part,
             note,
             velocity: f32::from(velocity.clamp(1, 127)) / 127.0,
+            glide_from,
         };
         // A free voice, else the oldest released one, else the oldest.
         let mut best = 0;
@@ -870,10 +1267,25 @@ impl BoingSynth {
             let gain_k = 1.0 - (-1.0 / (0.004 * sr)).exp();
             let wave = pr[p::WAVE] as u8;
             let res_k = dsp::svf_k(pr[p::F_RES]);
+            let glide_k = if pr[p::GLIDE] > 0.001 {
+                (-1.0 / (pr[p::GLIDE] * sr)).exp()
+            } else {
+                0.0
+            };
+            let osc2_ratio = (pr[p::OSC2_DETUNE] / 1200.0 + (pr[p::OSC2_OCT] - 1.0)).exp2();
+            let vib_inc = pr[p::VIB_RATE] / sr;
             for i in 0..n {
                 // ---- pitch and control (filter coefficients every 8 samples)
                 let offset = pitch_offset(&pr, v.t, v.released);
-                let note = f32::from(v.note) + pr[p::TUNE] + offset + pitch;
+                // Vibrato fades in over 0.4 s, like a player's.
+                let vib = if pr[p::VIB_DEPTH] > 0.0 {
+                    pr[p::VIB_DEPTH] * (v.t / 0.4).min(1.0) * dsp::sine(v.vib_phase)
+                } else {
+                    0.0
+                };
+                v.vib_phase = (v.vib_phase + vib_inc).fract();
+                v.glide *= glide_k;
+                let note = f32::from(v.note) + pr[p::TUNE] + offset + pitch + vib + v.glide;
                 let hz = dsp::midi_to_hz(note);
                 let dt = (hz / sr).min(0.45);
                 if i % 8 == 0 || v.t == 0.0 {
@@ -911,7 +1323,23 @@ impl BoingSynth {
                 };
                 let sine_layer = dsp::sine(v.phase);
                 let sub = dsp::sine(v.sub_phase);
-                let osc = pr[p::OSC_LEVEL] * carrier + pr[p::SINE] * sine_layer + pr[p::SUB] * sub;
+                let mut osc =
+                    pr[p::OSC_LEVEL] * carrier + pr[p::SINE] * sine_layer + pr[p::SUB] * sub;
+                if pr[p::OSC2_LEVEL] > 0.0 {
+                    let dt2 = (dt * osc2_ratio).min(0.45);
+                    let ph2 = v.osc2_phase;
+                    let second = match wave {
+                        0 => dsp::sine(ph2),
+                        1 => dsp::triangle(ph2),
+                        2 => -dsp::saw(ph2, dt2),
+                        _ => dsp::pulse(ph2, dt2, 0.5),
+                    };
+                    osc += pr[p::OSC2_LEVEL] * second;
+                    v.osc2_phase += dt2;
+                    if v.osc2_phase >= 1.0 {
+                        v.osc2_phase -= 1.0;
+                    }
+                }
                 v.phase += dt;
                 if v.phase >= 1.0 {
                     v.phase -= 1.0;
@@ -1065,6 +1493,8 @@ impl BoingSynth {
                 buses.reverb[i][1] += r * pr[p::REVERB];
                 buses.delay[i][0] += l * pr[p::DELAY];
                 buses.delay[i][1] += r * pr[p::DELAY];
+                buses.chorus[i][0] += l * pr[p::CHORUS];
+                buses.chorus[i][1] += r * pr[p::CHORUS];
             }
         }
     }
@@ -1076,10 +1506,27 @@ mod tests {
 
     #[test]
     fn factory_presets_are_in_range() {
-        for (i, (name, _)) in FACTORY.iter().enumerate() {
-            let v = factory(i);
+        for (i, f) in FACTORY.iter().enumerate() {
+            let slot = factory_slot(i);
+            assert_eq!(factory_of(slot).map(|g| g.name), Some(f.name));
+            assert!(!USER_SLOTS.contains(&slot), "{}", f.name);
+            let v = slot_base(slot);
             for (k, d) in PARAMS.iter().enumerate() {
-                assert!(v[k] >= d.min && v[k] <= d.max, "{name} {}", d.key);
+                assert!(v[k] >= d.min && v[k] <= d.max, "{} {}", f.name, d.key);
+            }
+        }
+        // Every slot is either a factory preset or a user slot.
+        for slot in 0..SLOTS {
+            assert!(
+                factory_of(slot).is_some() != USER_SLOTS.contains(&slot),
+                "{slot}"
+            );
+        }
+        // Every built-in synth sound converts to valid settings.
+        for pr in crate::presets::PRESETS.iter() {
+            let v = from_preset(pr);
+            for (k, d) in PARAMS.iter().enumerate() {
+                assert!(v[k] >= d.min && v[k] <= d.max, "{} {}", pr.name, d.key);
             }
         }
         let keys: Vec<&str> = PARAMS.iter().map(|d| d.key).collect();
@@ -1097,5 +1544,30 @@ mod tests {
         assert!((pitch_offset(&v, 0.4, -1.0) - 12.0).abs() < 1e-3);
         assert!(pitch_offset(&v, 1.0, 0.4) < 0.01, "released back to 0");
         assert!((amp_held(&v, v[p::A_ATTACK]) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn glide_slides_and_classic_sounds_play() {
+        let mut synth = BoingSynth::new(48_000.0);
+        let mut buses = vec![Buses::new(); ROUTES];
+        let mono_lead = factory_slot(FACTORY.iter().position(|f| f.name == "Mono Lead").unwrap());
+        synth.note_on(mono_lead, 0, 60, 100, 1);
+        synth.note_off(0, 60);
+        synth.note_on(mono_lead, 0, 67, 100, 2);
+        // The second note starts 7 semitones away and slides there.
+        let v = synth.voices.iter().find(|v| v.active && v.gate).unwrap();
+        assert!(v.glide < -6.9 || v.pending.is_some_and(|s| s.glide_from < -6.9));
+        let mut peak = 0.0f32;
+        for _ in 0..3000 {
+            for b in buses.iter_mut() {
+                b.clear();
+            }
+            synth.render(16, &mut buses, |_| 0, 0.0, |_| Macros::NEUTRAL);
+            for f in &buses[0].dry[..16] {
+                assert!(f[0].is_finite());
+                peak = peak.max(f[0].abs());
+            }
+        }
+        assert!(peak > 0.01 && peak < 2.0, "{peak}");
     }
 }

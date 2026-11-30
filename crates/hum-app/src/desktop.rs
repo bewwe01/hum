@@ -69,15 +69,7 @@ impl HumApp {
             }
             Nav::Settings => self.settings_open = true,
             Nav::Fx => self.fx_open = Some(crate::screens::FxTarget::Mix),
-            Nav::Synth => {
-                if self.boing_slot().is_none() {
-                    // Start from GHANAPIANO.
-                    if let Some(i) = self.catalog.index_of(&crate::catalog::boing_key(0)) {
-                        self.select_sound(i);
-                    }
-                }
-                self.boing_open = self.boing_slot().is_some();
-            }
+            Nav::Synth => self.open_synth(),
             Nav::Roll => {
                 if self.roll.is_some() {
                     self.assign_layer = None;
@@ -402,7 +394,7 @@ impl HumApp {
                         self.show_toast("Synth preset saved");
                     }
                 }
-                None => self.show_toast("Pick a Boing sound to save a synth preset"),
+                None => self.show_toast("Open Synth (F6) to make a sound you can save"),
             },
             _ => {}
         }

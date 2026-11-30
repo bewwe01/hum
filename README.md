@@ -4,19 +4,25 @@ A synth and instrument playground for complete beginners. Open it, pick a
 sound, play. Notes can be locked to a scale, so nothing sounds wrong.
 Runs on Android (an APK for arm64 phones) and Windows (`Hum.exe`).
 
-- **218 sounds:** pianos, keys, guitars, basses, strings, brass and wind,
+- **228 sounds:** pianos, keys, guitars, basses, strings, brass and wind,
   choirs, world instruments and 13 drum kits from the bundled GeneralUser
   GS SoundFont, plus Hum's own 73 synth sounds: an Ocarina, the **Crystal**
   pack (12 eerie, broken, euphoric sounds in the witch house mood) and an
   808 drum kit.
-- **BOING SYNTH:** a dedicated, fully editable instrument for bouncy,
-  pitch-swept, resonant sounds: oscillators, FM, a pitch envelope,
-  filter with body resonance and notch, amp envelope, transient and
-  effects, with envelope drawings, presets (save, rename, reset) and
-  audition keys. Its preset **GHANAPIANO** was matched by analysis to the
-  rising "boing" in DopeNation's "Kakalika"; **Boing Deep**, **Hard** and
-  **Soft** are variations. Pick one in Sounds (Boing group), then tap
-  **Edit** on the Play screen. Details: [docs/BOING_SYNTH.md](docs/BOING_SYNTH.md).
+- **Synth:** a fully editable instrument (oscillators with a detuned
+  second oscillator, FM, pitch envelope with glide and vibrato, filter
+  with body resonance and notch, amp envelope, transient, effects with
+  chorus), with envelope drawings, presets (save, rename, reset) and
+  audition keys. Tap **Synth** on the Play screen with any sound: Synth
+  sounds open directly, Hum's own synth sounds become an editable Synth
+  version, and recorded (SoundFont) instruments, which can't be reshaped,
+  start from the closest classic sound. Factory sounds: ten classic analog
+  sounds in the style of 70s-80s poly- and monosynths (Analog Brass, Chorus
+  Pad, String Machine, Fat Bass, Mono Lead, Acid Line, Growl, Poly Keys,
+  Dream Sweep, Round Bass; in Sounds → Synth) and the boing sounds
+  (Sounds → Boing): **GHANAPIANO**, matched by analysis to the rising
+  "boing" in DopeNation's "Kakalika", and Boing Deep, Hard and Soft.
+  Details: [docs/BOING_SYNTH.md](docs/BOING_SYNTH.md).
 - **Piano roll:** open any loop layer (or start a new one) and draw,
   move, resize, slice and delete notes, with snap (down to 1/32 and
   triplets), a velocity lane, the other layers as faint ghost notes, scale
@@ -89,7 +95,7 @@ time: **More info → Run anyway**. Settings, loops and presets live in
 
 A window at least 1000 points wide gets the desktop layout: a sidebar
 instead of the tab bar, a big pad with the knobs beside it, all four drum
-rows at once and every BOING SYNTH section at once. Narrower windows use
+rows at once and every Synth section at once. Narrower windows use
 the phone layouts.
 
 | Keys | Does |
@@ -101,7 +107,7 @@ the phone layouts.
 | Space | Loop (capture what you just played) |
 | Ctrl+Z / Ctrl+Y | undo / redo (loop layers, or the piano roll when it is open) |
 | Ctrl+F | search sounds |
-| Ctrl+S | save the current Boing sound as a new synth preset |
+| Ctrl+S | save the current Synth sound as a new preset |
 | hold 1 / hold 4 | Stutter / Tape stop |
 | Esc | back |
 | mouse wheel | turns knobs (double-click resets); scrolls lists; Ctrl+wheel zooms the piano roll |
@@ -186,7 +192,7 @@ each module) check:
 - the looper replays recorded notes on the recorded sample, mutes, clears,
   discards empty takes, and keeps each layer's own sound,
 - the arpeggiator walks the scale in time with the shared clock,
-- BOING SYNTH presets stay below 0 dBFS, free their voices, rise by the
+- Synth presets stay below 0 dBFS, every built-in sound converts to valid Synth settings, glide slides, free their voices, rise by the
   set pitch amount, and parameter changes on a sounding note don't click,
 - a previewed note plays in any sound and stops by itself, and editing a
   layer while the loop plays leaves no note hanging,

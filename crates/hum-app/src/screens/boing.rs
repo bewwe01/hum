@@ -1,4 +1,4 @@
-//! BOING SYNTH editor: the instrument's parameters in seven sections,
+//! Synth editor: the instrument's parameters in seven sections,
 //! envelope drawings that follow the values, presets and audition keys.
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Painter, Pos2, Rect, Shape, Stroke};
@@ -59,11 +59,51 @@ pub fn format_value(i: usize, v: f32) -> String {
         Unit::Ratio => format!("{v:.2}"),
         Unit::Cycles => format!("{:.0}°", v * 360.0),
         Unit::Plain => format!("{v:.2}"),
+        Unit::Cents => format!("{v:.0} ct"),
     }
 }
 
 impl HumApp {
-    /// The BOING SYNTH slot of the chosen sound, if it is one.
+    /// Open the Synth editor. A Synth sound opens as it is. One of Hum's
+    /// built-in synth sounds becomes an editable Synth copy (the closest
+    /// settings). A recorded (SoundFont) instrument cannot be reshaped, so
+    /// the editor starts from the closest classic Synth sound.
+    pub(crate) fn open_synth(&mut self) {
+        if self.boing_slot().is_some() {
+            self.boing_open = true;
+            return;
+        }
+        let inst = self.instrument();
+        if let Some(preset) = hum_engine::PRESETS.get(usize::from(inst.sound)) {
+            let v = boing::from_preset(preset);
+            if self
+                .new_synth_preset(&v, Some(format!("{} (Synth)", inst.name)))
+                .is_some()
+            {
+                self.boing_open = true;
+                self.show_toast(&format!("Editable Synth version of {}", inst.name));
+            }
+            return;
+        }
+        use crate::catalog::Group;
+        let start = match inst.group {
+            Group::Bass => "Fat Bass",
+            Group::Piano | Group::Keys | Group::Guitar => "Poly Keys",
+            Group::Strings => "String Machine",
+            Group::Wind => "Analog Brass",
+            Group::Drums | Group::Fx => "Growl",
+            _ => "Chorus Pad",
+        };
+        if let Some(i) = boing::FACTORY.iter().position(|f| f.name == start) {
+            self.select_boing_slot(boing::factory_slot(i));
+            self.boing_open = true;
+            self.show_toast(&format!(
+                "Recorded instruments can't be reshaped: starting from {start}"
+            ));
+        }
+    }
+
+    /// The Synth slot of the chosen sound, if it is one.
     pub(crate) fn boing_slot(&self) -> Option<usize> {
         catalog::parse_boing(&self.st.sound)
     }
@@ -100,7 +140,7 @@ impl HumApp {
             .boing
             .iter()
             .enumerate()
-            .skip(boing::FACTORY.len())
+            .filter(|(slot, _)| boing::USER_SLOTS.contains(slot))
             .filter_map(|(slot, p)| p.as_ref().map(|p| (slot, p.name.clone())))
             .collect();
         self.catalog.set_boing_user(&user);
@@ -114,7 +154,7 @@ impl HumApp {
         }
         v[i] = value;
         let preset = self.st.boing[slot].get_or_insert_with(|| BoingPreset {
-            name: format!("My Boing {}", slot + 1),
+            name: format!("My Synth {}", slot + 1),
             ..BoingPreset::default()
         });
         preset.set_params(slot, &v);
@@ -188,7 +228,7 @@ impl HumApp {
             &p,
             pos2(title_x, header.center().y - 1.0),
             Align2::LEFT_BOTTOM,
-            "BOING SYNTH",
+            "SYNTH",
             grotesk(17.0, 700),
             theme::AMBER,
         );
@@ -209,7 +249,7 @@ impl HumApp {
 
         // ---- layout ---------------------------------------------------------
         let keys_h = if self.desktop {
-            110.0
+            96.0
         } else if wide {
             92.0
         } else {
@@ -243,8 +283,8 @@ impl HumApp {
             );
         }
         if self.desktop {
-            // Every section at once: OSC | FM | PITCH, FILTER | AMP | TRANS,
-            // FX | envelopes.
+            // Every section at once: OSC | FM | TRANS, FILTER | PITCH,
+            // FX | AMP | envelopes.
             let mid = Rect::from_min_max(
                 pos2(rect.left(), header.bottom() + 12.0),
                 pos2(rect.right(), keys.top() - 12.0),
@@ -252,7 +292,7 @@ impl HumApp {
             let gap = 12.0;
             let cw = (mid.width() - 3.0 * gap) / 4.0;
             // The first two rows hold two rows of knobs; effects need one.
-            let big = ((mid.height() - 2.0 * gap) * 0.37).min(250.0);
+            let big = ((mid.height() - 2.0 * gap) * 0.35).min(250.0);
             let heights = [big, big, mid.height() - 2.0 * gap - 2.0 * big];
             let cell = |col: usize, row: usize, span: usize| {
                 let top = mid.top() + heights[..row].iter().sum::<f32>() + row as f32 * gap;
@@ -262,19 +302,19 @@ impl HumApp {
                 )
             };
             let layout = [
-                (0, cell(0, 0, 1)),
-                (1, cell(1, 0, 1)),
-                (2, cell(2, 0, 2)),
+                (0, cell(0, 0, 2)),
+                (1, cell(2, 0, 1)),
+                (5, cell(3, 0, 1)),
                 (3, cell(0, 1, 2)),
-                (4, cell(2, 1, 1)),
-                (5, cell(3, 1, 1)),
+                (2, cell(2, 1, 2)),
                 (6, cell(0, 2, 2)),
+                (4, cell(2, 2, 1)),
             ];
             for (section, r) in layout {
                 widgets::surface(&p, r, 20.0, theme::SURFACE, theme::LINE);
                 self.boing_section(&p, r.shrink(12.0), slot, &v, section);
             }
-            self.boing_graph(&p, cell(2, 2, 2), &v);
+            self.boing_graph(&p, cell(3, 2, 1), &v);
         } else {
             self.boing_graph(&p, graph, &v);
             self.boing_chips(&p, chips);
@@ -561,27 +601,67 @@ impl HumApp {
     /// Copy the slot's sound into the first free user slot and select it.
     /// Returns false (with a message) when every user slot is taken.
     pub(crate) fn save_boing_as_new(&mut self, current: usize) -> bool {
-        let free = (boing::FACTORY.len()..boing::SLOTS).find(|&s| self.st.boing[s].is_none());
-        let Some(slot) = free else {
-            self.show_toast("All 4 preset slots are full: delete one first");
-            return false;
-        };
         let v = self.boing_params(current);
+        self.new_synth_preset(&v, None).is_some()
+    }
+
+    /// Store `v` as a new user Synth preset (named `name`, or "My Synth N")
+    /// and select it. None (with a message) when every user slot is taken.
+    pub(crate) fn new_synth_preset(
+        &mut self,
+        v: &boing::Params,
+        name: Option<String>,
+    ) -> Option<usize> {
+        let Some(k) = boing::USER_SLOTS
+            .iter()
+            .position(|&s| self.st.boing[s].is_none())
+        else {
+            self.show_toast(&format!(
+                "All {} of your Synth slots are full: delete one first",
+                boing::USER_SLOTS.len()
+            ));
+            return None;
+        };
+        let slot = boing::USER_SLOTS[k];
         let mut preset = BoingPreset {
-            name: format!("My Boing {}", slot - boing::FACTORY.len() + 1),
+            name: name.unwrap_or_else(|| format!("My Synth {}", k + 1)),
             ..BoingPreset::default()
         };
-        preset.set_params(slot, &v);
+        preset.name.truncate(40);
+        preset.set_params(slot, v);
         self.st.boing[slot] = Some(preset);
         self.send_boing_slot(slot);
         self.refresh_boing_catalog();
         self.select_boing_slot(slot);
-        true
+        Some(slot)
+    }
+
+    /// The presets the sheet lists: factory ones, then the user's own.
+    fn synth_preset_slots(&self) -> Vec<usize> {
+        let mut slots: Vec<usize> = (0..boing::FACTORY.len()).map(boing::factory_slot).collect();
+        slots.extend(
+            boing::USER_SLOTS
+                .iter()
+                .copied()
+                .filter(|&s| self.st.boing.get(s).is_some_and(Option::is_some)),
+        );
+        slots
+    }
+
+    fn synth_preset_cols(&self) -> usize {
+        if self.landscape {
+            5
+        } else {
+            3
+        }
     }
 
     pub(crate) fn boing_presets_height(&self) -> f32 {
-        let rows = if self.landscape { 2.0 } else { 4.0 };
-        20.0 + 28.0 + 14.0 + rows * 44.0 + (rows - 1.0) * 8.0 + 12.0 + 44.0 + 12.0 + 48.0 + 20.0
+        let rows = self
+            .synth_preset_slots()
+            .len()
+            .div_ceil(self.synth_preset_cols()) as f32;
+        20.0 + 28.0 + 14.0 + rows * 40.0 + (rows - 1.0) * 6.0 + 12.0 + 44.0 + 12.0 + 48.0 + 20.0
     }
 
     pub(crate) fn boing_presets_sheet(
@@ -592,17 +672,18 @@ impl HumApp {
         top: f32,
     ) -> bool {
         let current = self.boing_slot().unwrap_or(0);
-        let cols = if self.landscape { 4 } else { 2 };
-        let gap = 8.0;
+        let cols = self.synth_preset_cols();
+        let gap = 6.0;
         let w = (inner.width() - gap * (cols as f32 - 1.0)) / cols as f32;
         let mut close = false;
-        for slot in 0..boing::SLOTS {
+        let shown = self.synth_preset_slots();
+        for (k, &slot) in shown.iter().enumerate() {
             let r = Rect::from_min_size(
                 pos2(
-                    inner.left() + (slot % cols) as f32 * (w + gap),
-                    top + (slot / cols) as f32 * (44.0 + gap),
+                    inner.left() + (k % cols) as f32 * (w + gap),
+                    top + (k / cols) as f32 * (40.0 + gap),
                 ),
-                vec2(w, 44.0),
+                vec2(w, 40.0),
             );
             let preset = self.st.boing.get(slot).cloned().flatten();
             let on = slot == current;
@@ -645,11 +726,11 @@ impl HumApp {
                 }
             }
         }
-        let rows = boing::SLOTS.div_ceil(cols);
-        let mut y = top + rows as f32 * (44.0 + gap) - gap + 12.0;
+        let rows = shown.len().div_ceil(cols);
+        let mut y = top + rows as f32 * (40.0 + gap) - gap + 12.0;
         // Name field (user presets) or a note (factory presets).
         let field = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 44.0));
-        if current >= boing::FACTORY.len() {
+        if boing::factory_of(current).is_none() {
             if let Some(Some(b)) = self.st.boing.get_mut(current) {
                 let before = b.name.clone();
                 ui.put(
@@ -697,7 +778,7 @@ impl HumApp {
         if tap.clicked && self.save_boing_as_new(current) {
             self.show_toast("Saved: rename it here if you like");
         }
-        let factory = current < boing::FACTORY.len();
+        let factory = boing::factory_of(current).is_some();
         let tap = self.touches.button(Id::unique("boing-reset"), reset);
         widgets::surface(
             p,
