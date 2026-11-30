@@ -814,6 +814,12 @@ impl HumApp {
                 (theme::SURFACE_2, theme::LINE, theme::TEXT)
             };
             widgets::surface(p, r, 24.0, widgets::pressed(fill, tap.down), border);
+            // "Copy layer" becomes "Copy" on a narrow button.
+            let label = if k == 2 && r.width() < 120.0 {
+                "Copy"
+            } else {
+                label
+            };
             let text = theme::fit(p, label, inter(14.0, 600), r.width() - 12.0);
             theme::text(
                 p,
