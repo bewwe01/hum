@@ -18,7 +18,7 @@ pub struct Shots {
     slot: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
 }
 
-const NAMES: [&str; 16] = [
+const NAMES: [&str; 17] = [
     "play",
     "play-keys",
     "sounds",
@@ -29,10 +29,11 @@ const NAMES: [&str; 16] = [
     "settings",
     "play-drums",
     "sheet-key",
-    "haze",
+    "fx",
     "beat-styles",
     "roll",
     "roll-tools",
+    "fx-layer",
     "boing",
     "boing-presets",
 ];
@@ -155,11 +156,12 @@ fn arrange(app: &mut HumApp, step: usize) {
             app.sheet = Some(Sheet::Key);
         }
         10 => {
-            app.st.haze = crate::state::Haze::from_amounts(hum_engine::haze::HazeAmounts::HAUNTED);
-            app.haze_open = true;
+            app.st.fx =
+                crate::state::FxSettings::from_amounts(&hum_engine::fxchain::FxAmounts::HAUNTED);
+            app.fx_open = Some(crate::screens::FxTarget::Mix);
         }
         11 => {
-            app.haze_open = false;
+            app.fx_open = None;
             app.tab = Tab::Beats;
             app.sheet = Some(Sheet::BeatStyle);
         }
@@ -170,6 +172,37 @@ fn arrange(app: &mut HumApp, step: usize) {
         }
         13 => app.sheet = Some(Sheet::RollTools),
         14 => {
+            use crate::state::FxSetting;
+            use hum_engine::fxchain;
+            app.sheet = None;
+            if let Some(Some(l)) = app.st.looper.as_mut().map(|lp| &mut lp.layers[1]) {
+                l.fx.set(
+                    fxchain::ECHO,
+                    FxSetting {
+                        on: true,
+                        amount: 0.45,
+                    },
+                );
+                l.fx.set(
+                    fxchain::CHOP,
+                    FxSetting {
+                        on: true,
+                        amount: 0.7,
+                    },
+                );
+                l.fx.set(
+                    fxchain::MUFFLE,
+                    FxSetting {
+                        on: true,
+                        amount: 0.3,
+                    },
+                );
+            }
+            app.send_layer(1);
+            app.fx_open = Some(crate::screens::FxTarget::Layer(1));
+        }
+        15 => {
+            app.fx_open = None;
             app.sheet = None;
             app.close_roll();
             app.tab = Tab::Play;

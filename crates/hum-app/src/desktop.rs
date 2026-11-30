@@ -19,7 +19,7 @@ pub enum Nav {
     Tab(Tab),
     Roll,
     Synth,
-    Haze,
+    Fx,
     Settings,
 }
 
@@ -30,7 +30,7 @@ const NAV: [(Nav, &str, &str); 7] = [
     (Nav::Tab(Tab::Beats), "Beats", "F4"),
     (Nav::Roll, "Piano roll", "F5"),
     (Nav::Synth, "Synth", "F6"),
-    (Nav::Haze, "Haze", "F7"),
+    (Nav::Fx, "FX", "F7"),
 ];
 
 impl HumApp {
@@ -38,8 +38,8 @@ impl HumApp {
     pub(crate) fn nav_active(&self) -> Nav {
         if self.settings_open {
             Nav::Settings
-        } else if self.haze_open {
-            Nav::Haze
+        } else if self.fx_open.is_some() {
+            Nav::Fx
         } else if self.boing_open {
             Nav::Synth
         } else if self.roll.is_some() && self.assign_layer.is_none() {
@@ -56,7 +56,7 @@ impl HumApp {
         }
         self.sheet = None;
         self.settings_open = false;
-        self.haze_open = false;
+        self.fx_open = None;
         self.boing_open = false;
         if to != Nav::Roll && self.roll.is_some() {
             self.assign_layer = None;
@@ -68,7 +68,7 @@ impl HumApp {
                 self.assign_layer = None;
             }
             Nav::Settings => self.settings_open = true,
-            Nav::Haze => self.haze_open = true,
+            Nav::Fx => self.fx_open = Some(crate::screens::FxTarget::Mix),
             Nav::Synth => {
                 if self.boing_slot().is_none() {
                     // Start from GHANAPIANO.
@@ -188,7 +188,7 @@ impl HumApp {
                 hum_engine::Wave::Saw,
                 icon_color,
             ),
-            Nav::Haze => {
+            Nav::Fx => {
                 for k in 0..3 {
                     let a = 0.35 + 0.3 * k as f32;
                     p.circle_stroke(
@@ -370,7 +370,7 @@ impl HumApp {
                         Key::F4 => self.nav(Nav::Tab(Tab::Beats)),
                         Key::F5 => self.nav(Nav::Roll),
                         Key::F6 => self.nav(Nav::Synth),
-                        Key::F7 => self.nav(Nav::Haze),
+                        Key::F7 => self.nav(Nav::Fx),
                         Key::Space => self.capture(),
                         Key::PageUp => self.step_octave(1),
                         Key::PageDown => self.step_octave(-1),

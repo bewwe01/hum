@@ -18,8 +18,9 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
+use hum_engine::engine::SfBank;
 use hum_engine::engine::{Cmd, Engine, EngineEvent, Shared};
-use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
+use rustysynth::SoundFont;
 use serde::{Deserialize, Serialize};
 
 const CMD_QUEUE: usize = 8192;
@@ -77,7 +78,7 @@ struct EngineSlot {
     engine: Engine,
     cmds: rtrb::Consumer<Cmd>,
     events: rtrb::Producer<EngineEvent>,
-    synths: rtrb::Consumer<Box<Synthesizer>>,
+    synths: rtrb::Consumer<Box<SfBank>>,
 }
 
 impl EngineSlot {
@@ -85,7 +86,7 @@ impl EngineSlot {
     /// Real-time safe: a player is only ever delivered once per engine.
     fn take_messages(&mut self) {
         if let Ok(synth) = self.synths.pop() {
-            let _ = self.engine.set_synth(synth);
+            self.engine.set_synth(synth);
         }
         while let Ok(cmd) = self.cmds.pop() {
             self.engine.handle(cmd);
@@ -115,7 +116,7 @@ pub struct AudioHost {
     pub info: Arc<StreamInfo>,
     cmds: rtrb::Producer<Cmd>,
     events: rtrb::Consumer<EngineEvent>,
-    synths: rtrb::Producer<Box<Synthesizer>>,
+    synths: rtrb::Producer<Box<SfBank>>,
     /// The current engine already has a SoundFont player.
     synth_sent: bool,
     /// Sample rate of the current engine.
@@ -141,7 +142,7 @@ pub struct AudioHost {
 struct SlotEnds {
     cmds: rtrb::Producer<Cmd>,
     events: rtrb::Consumer<EngineEvent>,
-    synths: rtrb::Producer<Box<Synthesizer>>,
+    synths: rtrb::Producer<Box<SfBank>>,
 }
 
 fn new_slot(sample_rate: f32, shared: &Arc<Shared>) -> (EngineSlot, SlotEnds) {
@@ -272,10 +273,9 @@ impl AudioHost {
             return;
         }
         let Some(sf) = &self.soundfont else { return };
-        let settings = SynthesizerSettings::new(self.slot_rate.round() as i32);
-        match Synthesizer::new(sf, &settings) {
-            Ok(synth) => {
-                if self.synths.push(Box::new(synth)).is_ok() {
+        match SfBank::new(sf, self.slot_rate.round() as i32) {
+            Ok(bank) => {
+                if self.synths.push(bank).is_ok() {
                     self.synth_sent = true;
                 }
             }

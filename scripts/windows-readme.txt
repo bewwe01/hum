@@ -15,7 +15,7 @@ Playing
   A MIDI keyboard           plugged in by USB, found automatically
 
 Shortcuts
-  F1-F7         Play, Sounds, Loop, Beats, Piano roll, Synth, Haze
+  F1-F7         Play, Sounds, Loop, Beats, Piano roll, Synth, FX
   Space         Loop (capture what you just played)
   Ctrl+Z / Ctrl+Y   undo / redo (loop layers, or the piano roll)
   Ctrl+F        search sounds

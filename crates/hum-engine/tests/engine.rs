@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use hum_engine::engine::{CaptureError, Cmd, Engine, EngineEvent, Shared, LAYERS, VOICES};
 use hum_engine::fx::Limiter;
+use hum_engine::fxchain;
 use hum_engine::presets::{self, PRESETS};
 use hum_engine::scale::{KeyMap, Scale};
 use hum_engine::transport::step_sample;
@@ -645,9 +646,7 @@ fn soundfont() -> Arc<rustysynth::SoundFont> {
 
 fn engine_with_soundfont() -> Engine {
     let mut e = engine();
-    let settings = rustysynth::SynthesizerSettings::new(SR as i32);
-    let synth = rustysynth::Synthesizer::new(&soundfont(), &settings).expect("synthesizer");
-    e.set_synth(Box::new(synth));
+    e.set_synth(hum_engine::engine::SfBank::new(&soundfont(), SR as i32).expect("players"));
     e
 }
 
@@ -830,17 +829,17 @@ fn drag_lowers_pitch_and_tempo() {
 }
 
 #[test]
-fn haze_at_full_stays_bounded_and_settles() {
+fn mix_fx_at_full_stay_bounded_and_settle() {
     let mut e = engine();
     select(&mut e, "Euphoria");
     e.shared().volume.set(1.0);
-    e.shared().set_haze(hum_engine::haze::HazeAmounts {
-        drive: 1.0,
-        crush: 1.0,
-        tape: 1.0,
-        shimmer: 1.0,
-        pump: 1.0,
-    });
+    for fx in 0..fxchain::COUNT {
+        e.handle(Cmd::Fx {
+            slot: 0,
+            fx: fx as u8,
+            amount: 1.0,
+        });
+    }
     for note in [48u8, 55, 60, 64, 67, 72] {
         e.handle(Cmd::NoteOn {
             note,
@@ -853,7 +852,13 @@ fn haze_at_full_stays_bounded_and_settles() {
     assert!(out.iter().all(|s| s.is_finite()));
     e.handle(Cmd::AllNotesOff);
     // The shimmer loop must die away (no runaway feedback).
-    e.shared().tape.set(0.0);
+    for fx in [fxchain::TAPE, fxchain::CHOP, fxchain::PUMP] {
+        e.handle(Cmd::Fx {
+            slot: 0,
+            fx: fx as u8,
+            amount: 0.0,
+        });
+    }
     let mut tail = Vec::new();
     render(&mut e, 48_000 * 20, &mut tail);
     let last = &tail[tail.len() - 48_000..];
@@ -1073,4 +1078,62 @@ fn boing_parameter_changes_do_not_click() {
         changed < natural * 1.25 + 0.01,
         "step {changed} vs {natural}"
     );
+}
+
+/// A one-note loop layer playing `sound` on every beat.
+fn beat_layer(e: &mut Engine, layer: u8, sound: u16) {
+    e.handle(Cmd::BeginLayer {
+        layer,
+        sound,
+        muted: false,
+        volume: 1.0,
+    });
+    for b in 0..4 {
+        e.handle(Cmd::LoadNote {
+            layer,
+            note: 60,
+            velocity: 100,
+            on: b as f32 * 4.0,
+            off: b as f32 * 4.0 + 2.0,
+        });
+    }
+    e.handle(Cmd::EndLayer(layer));
+}
+
+#[test]
+fn layer_fx_change_only_their_layer() {
+    let sound = presets::find("Pixel Pulse").unwrap() as u16;
+    let run = |fx_layer: Option<u8>| {
+        let mut e = engine();
+        select_dry(&mut e, "Pixel Pulse");
+        e.handle(Cmd::SetBpm(120.0));
+        e.handle(Cmd::SetLoopSteps(16));
+        beat_layer(&mut e, 0, sound);
+        beat_layer(&mut e, 1, sound);
+        if let Some(slot) = fx_layer {
+            e.handle(Cmd::Fx {
+                slot,
+                fx: fxchain::CHOP as u8,
+                amount: 1.0,
+            });
+        }
+        e.handle(Cmd::MuteLayer {
+            layer: 1,
+            muted: true,
+        });
+        e.handle(Cmd::LoopPlay(true));
+        let mut out = Vec::new();
+        render(&mut e, 48_000, &mut out);
+        out
+    };
+    let plain = run(None);
+    // FX on the muted layer 1 (slot 2): layer 0 sounds exactly the same.
+    let other = run(Some(2));
+    let diff: f32 = plain.iter().zip(&other).map(|(a, b)| (a - b).abs()).sum();
+    assert!(diff < 1.0e-3, "another layer's FX leaked: {diff}");
+    // FX on layer 0 (slot 1) change it.
+    let own = run(Some(1));
+    let diff: f32 = plain.iter().zip(&own).map(|(a, b)| (a - b).abs()).sum();
+    assert!(diff > 10.0, "the layer's FX did nothing: {diff}");
+    assert!(own.iter().all(|s| s.is_finite()));
 }

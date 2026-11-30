@@ -91,8 +91,12 @@ pub struct HumApp {
     pub(crate) touches: Touches,
     pub(crate) tab: Tab,
     pub(crate) settings_open: bool,
-    /// The Haze screen (effects on the whole mix) is open.
-    pub(crate) haze_open: bool,
+    /// The FX screen is open, for the whole mix or a loop layer.
+    pub(crate) fx_open: Option<crate::screens::FxTarget>,
+    /// Open the piano roll on this layer next frame.
+    pub(crate) pending_roll: Option<usize>,
+    /// The mix FX the engine last got.
+    applied_fx: Option<hum_engine::fxchain::FxAmounts>,
     /// Performance buttons: Drag is on, Stutter / Tape stop are held.
     pub(crate) drag_on: bool,
     pub(crate) stutter_held: bool,
@@ -204,7 +208,9 @@ impl HumApp {
             touches: Touches::default(),
             tab: Tab::Play,
             settings_open: false,
-            haze_open: false,
+            fx_open: None,
+            pending_roll: None,
+            applied_fx: None,
             drag_on: false,
             stutter_held: false,
             tape_held: false,
@@ -274,6 +280,8 @@ impl HumApp {
     /// whenever a fresh engine was created).
     fn sync_engine(&mut self) {
         self.push_params();
+        self.applied_fx = None;
+        self.push_fx();
         self.applied_sound = None;
         self.applied_mono = None;
         self.send(Cmd::SetKeyMap(self.st.keymap()));
@@ -315,8 +323,27 @@ impl HumApp {
             s.release.set(self.st.release);
             s.reverb.set(self.st.reverb);
             s.volume.set(self.st.volume);
-            s.set_haze(self.st.haze.amounts());
         }
+    }
+
+    /// Send the mix FX when they change.
+    fn push_fx(&mut self) {
+        use hum_engine::fxchain::{FxAmounts, COUNT};
+        let fx = self.st.fx.amounts();
+        if self.applied_fx == Some(fx) {
+            return;
+        }
+        let before = self.applied_fx.unwrap_or(FxAmounts([-1.0; COUNT]));
+        for (i, (&now, &was)) in fx.0.iter().zip(before.0.iter()).enumerate() {
+            if now != was {
+                self.send(Cmd::Fx {
+                    slot: 0,
+                    fx: i as u8,
+                    amount: now,
+                });
+            }
+        }
+        self.applied_fx = Some(fx);
     }
 
     /// Tell the engine the current Drag setting.
@@ -454,6 +481,7 @@ impl HumApp {
             self.on_engine_event(e);
         }
         self.push_params();
+        self.push_fx();
 
         // Hold audio focus exactly while the output stream is open.
         let running = self
@@ -581,6 +609,10 @@ impl HumApp {
         watchdog.enter(Stage::Draw);
         self.keyboard_seen = false;
         self.fx_seen = false;
+        if let Some(slot) = self.pending_roll.take() {
+            self.roll = None;
+            self.open_roll(slot);
+        }
         self.handle_back(&ctx);
 
         let full = ui.max_rect();
@@ -627,8 +659,8 @@ impl HumApp {
                     vec2(w, body.height()),
                 );
                 self.settings_screen(ui, col);
-            } else if self.haze_open {
-                self.haze_screen(ui, body);
+            } else if self.fx_open.is_some() {
+                self.fx_screen(ui, body);
             } else if self.boing_open {
                 self.boing_screen(ui, body);
             } else if self.roll.is_some() && self.assign_layer.is_none() {
@@ -643,8 +675,8 @@ impl HumApp {
             }
         } else if self.settings_open {
             self.settings_screen(ui, content);
-        } else if self.haze_open {
-            self.haze_screen(ui, content);
+        } else if self.fx_open.is_some() {
+            self.fx_screen(ui, content);
         } else if self.boing_open {
             self.boing_screen(ui, content);
         } else if self.roll.is_some() && self.assign_layer.is_none() {
@@ -728,8 +760,8 @@ impl HumApp {
             self.sheet = None;
         } else if self.settings_open {
             self.settings_open = false;
-        } else if self.haze_open {
-            self.haze_open = false;
+        } else if self.fx_open.is_some() {
+            self.fx_open = None;
         } else if self.boing_open {
             self.boing_open = false;
         } else if self.roll.is_some() && self.assign_layer.is_none() {

@@ -182,9 +182,7 @@ pub fn render_gm(
     let sr = SAMPLE_RATE as f32;
     let shared = Arc::new(Shared::default());
     let mut engine = Engine::new(sr, shared);
-    let settings = rustysynth::SynthesizerSettings::new(SAMPLE_RATE as i32);
-    let synth = rustysynth::Synthesizer::new(sf, &settings).expect("synthesizer");
-    engine.set_synth(Box::new(synth));
+    engine.set_synth(hum_engine::engine::SfBank::new(sf, SAMPLE_RATE as i32).expect("players"));
     engine.handle(Cmd::SetSound(hum_engine::engine::sf_sound(bank, program)));
     let hold_frames = (hold * sr) as usize;
     let mut samples = vec![0.0f32; hold_frames * 2];

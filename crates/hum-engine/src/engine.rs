@@ -15,7 +15,8 @@ use rustysynth::Synthesizer;
 use crate::boing::{self, BoingSynth};
 use crate::dsp::{smooth_coef, Rng, TAU};
 use crate::fx::{Chorus, Compressor, Delay, Limiter, Reverb};
-use crate::haze::{Glitch, Haze, HazeAmounts};
+use crate::fxchain::{self, Beat, FxChain};
+use crate::glitch::Glitch;
 use crate::preset::{ArpPattern, Preset};
 use crate::presets::{self, PRESETS};
 use crate::scale::KeyMap;
@@ -171,12 +172,6 @@ pub struct Shared {
     pub release: AtomicF32,
     pub reverb: AtomicF32,
     pub volume: AtomicF32,
-    // Haze amounts, all 0..1 (0 = off).
-    pub drive: AtomicF32,
-    pub crush: AtomicF32,
-    pub tape: AtomicF32,
-    pub shimmer: AtomicF32,
-    pub pump: AtomicF32,
     // audio -> UI: status.
     flags: AtomicU32,
     loop_steps: AtomicU32,
@@ -194,11 +189,6 @@ impl Default for Shared {
             release: AtomicF32::new(RELEASE_DEFAULT),
             reverb: AtomicF32::new(PRESETS[presets::DEFAULT_PRESET].reverb),
             volume: AtomicF32::new(VOLUME_DEFAULT),
-            drive: AtomicF32::new(0.0),
-            crush: AtomicF32::new(0.0),
-            tape: AtomicF32::new(0.0),
-            shimmer: AtomicF32::new(0.0),
-            pump: AtomicF32::new(0.0),
             flags: AtomicU32::new(0),
             loop_steps: AtomicU32::new(NO_LOOP_STEPS),
             pos: AtomicF32::new(0.0),
@@ -209,24 +199,6 @@ impl Default for Shared {
 }
 
 impl Shared {
-    pub fn haze(&self) -> HazeAmounts {
-        HazeAmounts {
-            drive: self.drive.get().clamp(0.0, 1.0),
-            crush: self.crush.get().clamp(0.0, 1.0),
-            tape: self.tape.get().clamp(0.0, 1.0),
-            shimmer: self.shimmer.get().clamp(0.0, 1.0),
-            pump: self.pump.get().clamp(0.0, 1.0),
-        }
-    }
-
-    pub fn set_haze(&self, a: HazeAmounts) {
-        self.drive.set(a.drive);
-        self.crush.set(a.crush);
-        self.tape.set(a.tape);
-        self.shimmer.set(a.shimmer);
-        self.pump.set(a.pump);
-    }
-
     pub fn status(&self) -> Status {
         let f = self.flags.load(Ordering::Relaxed);
         Status {
@@ -358,6 +330,13 @@ pub enum Cmd {
     Stutter(u8),
     /// Wind the whole mix down like a tape machine stopping; false lets go.
     TapeStop(bool),
+    /// FX amount (0 = off) of effect `fx` on `slot`: 0 = the whole mix,
+    /// 1..=8 = loop layer `slot - 1`.
+    Fx {
+        slot: u8,
+        fx: u8,
+        amount: f32,
+    },
     /// Beat maker kit: 0 = classic, 1 = 808.
     SetKit(u8),
     /// Triplet rolls: bit i = step i + 1 of `drum` plays three quick hits.
@@ -516,12 +495,66 @@ impl ArpState {
     }
 }
 
+/// Seconds a layer's own SoundFont player keeps rendering after its last
+/// note (release and reverb tails).
+const SF_TAIL_SECONDS: f32 = 4.0;
+
+const _: () = assert!(boing::ROUTES == 1 + LAYERS);
+
+/// The loop layer a part plays, if any.
+fn layer_of(part: u8) -> Option<usize> {
+    usize::from(part)
+        .checked_sub(usize::from(PART_LAYER0))
+        .filter(|&i| i < LAYERS)
+}
+
+/// The SoundFont player and channel for a part: a layer's own player
+/// (channel 0) when there is one, otherwise the shared player.
+fn sf_for<'a>(
+    sf: &'a mut Option<Box<Synthesizer>>,
+    layers: &'a mut [Option<Box<Synthesizer>>; LAYERS],
+    part: u8,
+) -> Option<(&'a mut Synthesizer, i32)> {
+    if usize::from(part) >= SF_CHANNELS {
+        return None;
+    }
+    if let Some(i) = layer_of(part) {
+        if let Some(own) = layers[i].as_deref_mut() {
+            return Some((own, 0));
+        }
+    }
+    sf.as_deref_mut().map(|s| (s, i32::from(part)))
+}
+
+/// The SoundFont players: one for the live part, drums and previews, and
+/// one per loop layer. Build them off the audio thread with [`SfBank::new`].
+pub struct SfBank {
+    pub main: Box<Synthesizer>,
+    pub layers: Vec<Box<Synthesizer>>,
+}
+
+impl SfBank {
+    pub fn new(sf: &Arc<rustysynth::SoundFont>, sample_rate: i32) -> Result<Box<Self>, String> {
+        let settings = rustysynth::SynthesizerSettings::new(sample_rate);
+        let make = || {
+            rustysynth::Synthesizer::new(sf, &settings)
+                .map(Box::new)
+                .map_err(|e| format!("{e:?}"))
+        };
+        let main = make()?;
+        let layers = (0..LAYERS).map(|_| make()).collect::<Result<Vec<_>, _>>()?;
+        Ok(Box::new(Self { main, layers }))
+    }
+}
+
 pub struct Engine {
     sample_rate: f32,
     shared: Arc<Shared>,
     voices: Box<[Voice]>,
     age: u64,
-    buses: Buses,
+    /// Mix buses: [0] for everything, [1 + i] for loop layer i while its FX
+    /// are on (they go through its FX chain into [0]).
+    buses: Box<[Buses]>,
     chorus: Chorus,
     delay: Delay,
     reverb: Reverb,
@@ -562,9 +595,11 @@ pub struct Engine {
     drum_pending: [(u64, u8, u8); 32],
     drum_pending_len: usize,
 
-    haze: Haze,
+    /// FX chains: [0] on the whole mix, [1 + i] on loop layer i.
+    fx: Box<[FxChain]>,
+    /// Loop layers whose FX are on this block.
+    layer_fx: [bool; LAYERS],
     boing: Box<BoingSynth>,
-    haze_now: HazeAmounts,
     shimmer_fb: [f32; 2],
     glitch: Glitch,
     /// The tempo the user set (the transport runs at `user_bpm * drag_tempo`).
@@ -600,6 +635,11 @@ pub struct Engine {
 
     /// SoundFont player (handed over once the bank has loaded).
     sf: Option<Box<Synthesizer>>,
+    /// A player of its own for each loop layer (so its FX can process it
+    /// alone); rendered only while the layer has notes or a tail.
+    sf_layers: [Option<Box<Synthesizer>>; LAYERS],
+    sf_layer_held: [u16; LAYERS],
+    sf_layer_until: [u64; LAYERS],
     /// Sound and controller values last sent to each SoundFont channel.
     sf_sound: [SoundId; SF_CHANNELS],
     sf_cc: [[i32; 4]; SF_CHANNELS],
@@ -625,7 +665,7 @@ impl Engine {
             shared,
             voices: voices.into_boxed_slice(),
             age: 0,
-            buses: Buses::new(),
+            buses: vec![Buses::new(); 1 + LAYERS].into_boxed_slice(),
             chorus: Chorus::new(sample_rate),
             delay: Delay::new(sample_rate),
             reverb: Reverb::new(sample_rate),
@@ -658,9 +698,12 @@ impl Engine {
             swing: 0.0,
             drum_pending: [(0, 0, 0); 32],
             drum_pending_len: 0,
-            haze: Haze::new(sample_rate),
+            fx: (0..=LAYERS)
+                .map(|_| FxChain::new(sample_rate))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            layer_fx: [false; LAYERS],
             boing: BoingSynth::new(sample_rate),
-            haze_now: HazeAmounts::default(),
             shimmer_fb: [0.0; 2],
             glitch: Glitch::new(sample_rate),
             user_bpm: DEFAULT_BPM,
@@ -707,6 +750,9 @@ impl Engine {
             events: [EngineEvent::CaptureFailed(CaptureError::Nothing); EVENT_QUEUE],
             events_len: 0,
             sf: None,
+            sf_layers: Default::default(),
+            sf_layer_held: [0; LAYERS],
+            sf_layer_until: [0; LAYERS],
             sf_sound: [SoundId::MAX; SF_CHANNELS],
             sf_cc: [[-1; 4]; SF_CHANNELS],
             sf_left: [0.0; MAX_BLOCK],
@@ -732,12 +778,24 @@ impl Engine {
         PRESETS.get(usize::from(self.live_sound))
     }
 
-    /// Install the SoundFont player; returns the previous one, if any.
-    pub fn set_synth(&mut self, synth: Box<Synthesizer>) -> Option<Box<Synthesizer>> {
+    /// Install the SoundFont players (built off the audio thread; they
+    /// arrive boxed through the audio queue).
+    #[allow(clippy::boxed_local)]
+    pub fn set_synth(&mut self, bank: Box<SfBank>) {
         self.sf_sound = [SoundId::MAX; SF_CHANNELS];
         self.sf_cc = [[-1; 4]; SF_CHANNELS];
         self.sf_bend = [-1; SF_CHANNELS];
-        self.sf.replace(synth)
+        let SfBank { main, layers } = *bank;
+        self.sf = Some(main);
+        for (slot, synth) in self.sf_layers.iter_mut().zip(layers) {
+            *slot = Some(synth);
+        }
+        self.sf_layer_held = [0; LAYERS];
+    }
+
+    /// The FX chain amounts set for a slot (0 = mix, 1 + i = layer i).
+    pub fn fx_targets(&self, slot: usize) -> fxchain::FxAmounts {
+        self.fx[slot.min(LAYERS)].targets()
     }
 
     pub fn has_soundfont(&self) -> bool {
@@ -786,6 +844,10 @@ impl Engine {
                 if let Some(sf) = self.sf.as_mut() {
                     sf.note_off_all(false);
                 }
+                for sf in self.sf_layers.iter_mut().flatten() {
+                    sf.note_off_all(false);
+                }
+                self.sf_layer_held = [0; LAYERS];
             }
             Cmd::SetSound(sound) => {
                 if sound != self.live_sound {
@@ -839,6 +901,11 @@ impl Engine {
                 self.glitch.stutter(seconds);
             }
             Cmd::TapeStop(on) => self.glitch.tape_stop(on),
+            Cmd::Fx { slot, fx, amount } => {
+                if let Some(chain) = self.fx.get_mut(usize::from(slot)) {
+                    chain.set(usize::from(fx), amount);
+                }
+            }
             Cmd::SetKit(kit) => {
                 let names = if kit == 1 {
                     presets::BEAT_DRUMS_808
@@ -1382,11 +1449,23 @@ impl Engine {
                 v.note_off();
             }
         }
-        if let Some(sf) = self.sf.as_mut() {
-            if usize::from(part) < SF_CHANNELS {
-                sf.note_off(i32::from(part), i32::from(note));
-            }
+        self.sf_touch(part, -1);
+        if let Some((sf, ch)) = sf_for(&mut self.sf, &mut self.sf_layers, part) {
+            sf.note_off(ch, i32::from(note));
         }
+    }
+
+    /// Keep a layer's own SoundFont player rendering while it has notes
+    /// (`held` +1 / -1 / 0 = all off) and for a few seconds after.
+    fn sf_touch(&mut self, part: u8, held: i32) {
+        let Some(i) = layer_of(part) else { return };
+        let h = &mut self.sf_layer_held[i];
+        *h = match held {
+            1 => h.saturating_add(1),
+            -1 => h.saturating_sub(1),
+            _ => 0,
+        };
+        self.sf_layer_until[i] = self.now + (SF_TAIL_SECONDS * self.sample_rate) as u64;
     }
 
     fn release_part(&mut self, part: u8) {
@@ -1396,35 +1475,39 @@ impl Engine {
                 v.note_off();
             }
         }
-        if let Some(sf) = self.sf.as_mut() {
-            if usize::from(part) < SF_CHANNELS {
-                sf.note_off_all_channel(i32::from(part), false);
-            }
+        self.sf_touch(part, 0);
+        if let Some((sf, ch)) = sf_for(&mut self.sf, &mut self.sf_layers, part) {
+            sf.note_off_all_channel(ch, false);
         }
     }
 
     /// Play a SoundFont note on the part's channel, switching the channel's
     /// bank and program first if needed.
     fn sf_note_on(&mut self, part: u8, sound: SoundId, note: u8, velocity: u8) {
-        let ch = usize::from(part);
-        let Some(sf) = self.sf.as_mut() else { return };
-        if ch >= SF_CHANNELS {
+        self.sf_touch(part, 1);
+        let p = usize::from(part);
+        let Some((sf, ch)) = sf_for(&mut self.sf, &mut self.sf_layers, part) else {
             return;
-        }
-        if self.sf_sound[ch] != sound {
+        };
+        if self.sf_sound[p] != sound {
             let rel = i32::from(sound - SF_BASE);
-            sf.note_off_all_channel(ch as i32, false);
-            sf.process_midi_message(ch as i32, 0xB0, 0x00, rel / 128);
-            sf.process_midi_message(ch as i32, 0xC0, rel % 128, 0);
-            self.sf_sound[ch] = sound;
+            sf.note_off_all_channel(ch, false);
+            sf.process_midi_message(ch, 0xB0, 0x00, rel / 128);
+            sf.process_midi_message(ch, 0xC0, rel % 128, 0);
+            self.sf_sound[p] = sound;
         }
-        sf.note_on(ch as i32, i32::from(note), i32::from(velocity));
+        sf.note_on(ch, i32::from(note), i32::from(velocity));
     }
 
     /// Mirror volume, reverb and modulation into the SoundFont channels.
     fn sf_controls(&mut self) {
-        let Some(sf) = self.sf.as_mut() else { return };
+        if self.sf.is_none() {
+            return;
+        }
         for ch in 0..SF_CHANNELS {
+            let Some((sf, sf_ch)) = sf_for(&mut self.sf, &mut self.sf_layers, ch as u8) else {
+                continue;
+            };
             let m = &self.macros[ch];
             let volume = if ch == 0 {
                 1.0
@@ -1443,7 +1526,7 @@ impl Engine {
             ];
             for (k, cc) in [0x07, 0x5B, 0x01, 0x0A].into_iter().enumerate() {
                 if self.sf_cc[ch][k] != values[k] {
-                    sf.process_midi_message(ch as i32, 0xB0, cc, values[k]);
+                    sf.process_midi_message(sf_ch, 0xB0, cc, values[k]);
                     self.sf_cc[ch][k] = values[k];
                 }
             }
@@ -1453,11 +1536,11 @@ impl Engine {
                 .clamp(0.0, 16383.0) as i32;
             if self.sf_bend[ch] != bend {
                 if self.sf_bend[ch] < 0 {
-                    sf.process_midi_message(ch as i32, 0xB0, 101, 0);
-                    sf.process_midi_message(ch as i32, 0xB0, 100, 0);
-                    sf.process_midi_message(ch as i32, 0xB0, 6, 12);
+                    sf.process_midi_message(sf_ch, 0xB0, 101, 0);
+                    sf.process_midi_message(sf_ch, 0xB0, 100, 0);
+                    sf.process_midi_message(sf_ch, 0xB0, 6, 12);
                 }
-                sf.process_midi_message(ch as i32, 0xE0, bend & 0x7F, bend >> 7);
+                sf.process_midi_message(sf_ch, 0xE0, bend & 0x7F, bend >> 7);
                 self.sf_bend[ch] = bend;
             }
         }
@@ -1638,6 +1721,8 @@ impl Engine {
         if index >= LAYERS {
             return;
         }
+        // A new layer in this slot starts with its FX off.
+        self.fx[1 + index].set_all(&fxchain::FxAmounts::default());
         let layer = &mut self.layers[index];
         layer.active = false;
         layer.len = 0;
@@ -1838,6 +1923,7 @@ impl Engine {
 
     /// Render interleaved stereo audio into `out` (length = 2 * frames).
     /// Real-time safe: no allocation, locks or I/O.
+    #[allow(clippy::needless_range_loop)] // per-layer arrays side by side
     pub fn process(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
         let targets = self.live_targets();
@@ -1845,10 +1931,9 @@ impl Engine {
         let volume_target = volume_gain(self.shared.volume.get());
         let volume_coef = smooth_coef(0.02, 1.0 / self.sample_rate);
         let click_decay = (-1.0 / (0.018 * self.sample_rate)).exp();
-        let haze_target = self.shared.haze();
         // Shimmer: a longer reverb whose tail climbs an octave.
         self.reverb
-            .set_feedback(0.86 + 0.08 * self.haze_now.shimmer);
+            .set_feedback(0.86 + 0.08 * self.fx[0].amount(fxchain::SHIMMER));
 
         let mut done = 0usize;
         while done < frames {
@@ -1865,22 +1950,33 @@ impl Engine {
             glide(&mut m.attack, targets.attack, coef);
             glide(&mut m.release, targets.release, coef);
             glide(&mut m.reverb, targets.reverb, coef);
-            let h = &mut self.haze_now;
-            glide(&mut h.drive, haze_target.drive, coef);
-            glide(&mut h.crush, haze_target.crush, coef);
-            glide(&mut h.tape, haze_target.tape, coef);
-            glide(&mut h.shimmer, haze_target.shimmer, coef);
-            glide(&mut h.pump, haze_target.pump, coef);
+            for chain in self.fx.iter_mut() {
+                chain.glide(coef);
+            }
+            for i in 0..LAYERS {
+                self.layer_fx[i] = self.fx[1 + i].active();
+            }
             let drag_coef = smooth_coef(0.12, n as f32 / self.sample_rate);
             glide(&mut self.drag_pitch, self.drag_semis, drag_coef);
 
-            for frame in self.buses.dry[..n]
-                .iter_mut()
-                .chain(self.buses.chorus[..n].iter_mut())
-                .chain(self.buses.delay[..n].iter_mut())
-                .chain(self.buses.reverb[..n].iter_mut())
-            {
-                *frame = [0.0; 2];
+            let layer_fx = self.layer_fx;
+            // Bus of a part: a layer with FX on gets its own.
+            let route = move |part: u8| match layer_of(part) {
+                Some(i) if layer_fx[i] => 1 + i,
+                _ => 0,
+            };
+            for (b, bus) in self.buses.iter_mut().enumerate() {
+                if b > 0 && !layer_fx[b - 1] {
+                    continue;
+                }
+                for frame in bus.dry[..n]
+                    .iter_mut()
+                    .chain(bus.chorus[..n].iter_mut())
+                    .chain(bus.delay[..n].iter_mut())
+                    .chain(bus.reverb[..n].iter_mut())
+                {
+                    *frame = [0.0; 2];
+                }
             }
             let mut ctx = BlockCtx {
                 sample_rate: self.sample_rate,
@@ -1891,43 +1987,91 @@ impl Engine {
             for v in self.voices.iter_mut() {
                 if v.active {
                     ctx.macros = self.macros[(v.part as usize).min(PARTS - 1)];
-                    v.render(n, &ctx, &mut self.buses, 0);
+                    v.render(n, &ctx, &mut self.buses[route(v.part)], 0);
                 }
             }
             let macros = &self.macros;
             self.boing
-                .render(n, &mut self.buses, self.drag_pitch, |part| {
+                .render(n, &mut self.buses, route, self.drag_pitch, |part| {
                     macros[(part as usize).min(PARTS - 1)]
                 });
             if let Some(sf) = self.sf.as_mut() {
                 sf.render(&mut self.sf_left[..n], &mut self.sf_right[..n]);
+                let bus = &mut self.buses[0];
                 for i in 0..n {
-                    self.buses.dry[i][0] += self.sf_left[i] * SF_GAIN;
-                    self.buses.dry[i][1] += self.sf_right[i] * SF_GAIN;
+                    bus.dry[i][0] += self.sf_left[i] * SF_GAIN;
+                    bus.dry[i][1] += self.sf_right[i] * SF_GAIN;
+                }
+            }
+            // Each layer's own SoundFont player, while it has something to play.
+            for l in 0..LAYERS {
+                if self.sf_layer_held[l] == 0 && self.now >= self.sf_layer_until[l] {
+                    continue;
+                }
+                let Some(sf) = self.sf_layers[l].as_mut() else {
+                    continue;
+                };
+                sf.render(&mut self.sf_left[..n], &mut self.sf_right[..n]);
+                let bus = &mut self.buses[if layer_fx[l] { 1 + l } else { 0 }];
+                for i in 0..n {
+                    bus.dry[i][0] += self.sf_left[i] * SF_GAIN;
+                    bus.dry[i][1] += self.sf_right[i] * SF_GAIN;
                 }
             }
 
-            let haze = self.haze_now;
             let step_len = self.transport.samples_per_step();
+            let beat_samples = (step_len * 4.0) as f32;
             let beat_start = if self.transport.running {
                 self.transport.pos() / 4.0
             } else {
                 self.now as f64 / (step_len * 4.0)
             };
+            let beat_at = |i: usize| Beat {
+                phase: (beat_start + i as f64 / (step_len * 4.0)).fract() as f32,
+                samples: beat_samples,
+            };
+
+            // Layers with FX: through their chain into the mix buses.
+            for l in 0..LAYERS {
+                if !layer_fx[l] {
+                    continue;
+                }
+                let (main, rest) = self.buses.split_at_mut(1);
+                let (main, lb) = (&mut main[0], &rest[l]);
+                let chain = &mut self.fx[1 + l];
+                for i in 0..n {
+                    let (y, send) = chain.process(lb.dry[i], beat_at(i), true);
+                    for c in 0..2 {
+                        main.dry[i][c] += y[c];
+                        main.chorus[i][c] += lb.chorus[i][c];
+                        main.delay[i][c] += lb.delay[i][c];
+                        main.reverb[i][c] += lb.reverb[i][c] + send[c];
+                    }
+                }
+            }
+
+            let shimmer = self.fx[0].amount(fxchain::SHIMMER);
+            let space = self.fx[0].amount(fxchain::SPACE);
+            let master_on = self.fx[0].active();
             for i in 0..n {
-                let dry = self.buses.dry[i];
-                let ch = self.chorus.process(self.buses.chorus[i]);
-                let dl = self.delay.process(self.buses.delay[i]);
-                let mut send = self.buses.reverb[i];
-                if haze.shimmer > 0.0 {
+                let bus = &self.buses[0];
+                let dry = bus.dry[i];
+                let ch = self.chorus.process(bus.chorus[i]);
+                let dl = self.delay.process(bus.delay[i]);
+                let mut send = bus.reverb[i];
+                if space > 0.0 {
+                    send[0] += dry[0] * space * 0.9;
+                    send[1] += dry[1] * space * 0.9;
+                }
+                if shimmer > 0.0 {
                     let sh = self.shimmer_fb;
-                    send[0] += sh[0] + dry[0] * haze.shimmer * 0.5;
-                    send[1] += sh[1] + dry[1] * haze.shimmer * 0.5;
+                    send[0] += sh[0] + dry[0] * shimmer * 0.5;
+                    send[1] += sh[1] + dry[1] * shimmer * 0.5;
                 }
                 let rv = self.reverb.process(send);
-                let fb = self.haze.shimmer(rv, haze.shimmer);
+                let fb = self.fx[0].octave_up(rv, shimmer);
                 // Keep the shimmer loop well below unity gain.
-                let k = haze.shimmer * 0.28;
+                let k = shimmer * 0.28;
                 self.shimmer_fb = [(fb[0] * k).tanh(), (fb[1] * k).tanh()];
                 let mut l = dry[0] + ch[0] * CHORUS_RETURN + dl[0] + rv[0] * REVERB_RETURN;
                 let mut r = dry[1] + ch[1] * CHORUS_RETURN + dl[1] + rv[1] * REVERB_RETURN;
@@ -1941,8 +2085,11 @@ impl Engine {
                     l += s;
                     r += s;
                 }
-                let beat = (beat_start + i as f64 / (step_len * 4.0)).fract() as f32;
-                let [l, r] = self.haze.process([l, r], &haze, beat);
+                let [l, r] = if master_on {
+                    self.fx[0].process([l, r], beat_at(i), false).0
+                } else {
+                    [l, r]
+                };
                 let [l, r] = self.glitch.process([l, r]);
                 self.volume += (volume_target - self.volume) * volume_coef;
                 let y = self.compressor.process([l * self.volume, r * self.volume]);

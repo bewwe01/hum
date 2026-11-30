@@ -417,9 +417,10 @@ impl HumApp {
         let steps = self.loop_steps();
         self.roll_fit(&mut r, &a, steps);
         if self.roll_header(&p, &a, &mut r) {
-            // Closed (or went to choose a sound).
-            if self.assign_layer.is_some() {
-                self.roll = Some(r);
+            // Closed, or went to choose a sound or to the layer's FX.
+            self.roll = Some(r);
+            if self.assign_layer.is_none() && self.fx_open.is_none() {
+                self.close_roll();
             }
             return;
         }
@@ -582,6 +583,40 @@ impl HumApp {
                 }
                 self.roll_restore(r, prev);
             }
+        }
+        // FX for this layer.
+        let fx = Rect::from_min_size(pos2(right - 56.0, h.top()), vec2(56.0, 44.0));
+        right = fx.left() - 6.0;
+        let fx_on = self.layer(r.slot).is_some_and(|l| !l.fx.is_off());
+        let tap = self.touches.button(Id::unique("roll-fx"), fx);
+        if fx_on {
+            widgets::surface(
+                p,
+                fx,
+                22.0,
+                widgets::pressed(theme::VIOLET, tap.down),
+                theme::VIOLET_LIGHT,
+            );
+        } else {
+            widgets::surface(
+                p,
+                fx,
+                22.0,
+                widgets::pressed(theme::SURFACE, tap.down),
+                theme::LINE,
+            );
+        }
+        theme::text(
+            p,
+            fx.center(),
+            Align2::CENTER_CENTER,
+            "FX",
+            inter(14.0, 700),
+            if fx_on { theme::ON_VIOLET } else { theme::TEXT },
+        );
+        if tap.clicked {
+            self.fx_open = Some(crate::screens::FxTarget::Layer(r.slot));
+            return true;
         }
         if self.landscape {
             let tools = Rect::from_min_max(
@@ -1460,10 +1495,11 @@ impl HumApp {
     // Tools sheet
 
     pub(crate) fn roll_tools_height(&self) -> f32 {
+        // The last 56 pt: "New layer, same sound".
         if self.landscape {
-            20.0 + 28.0 + 14.0 + 166.0 + 12.0 + 62.0 + 20.0
+            20.0 + 28.0 + 14.0 + 166.0 + 12.0 + 62.0 + 20.0 + 56.0
         } else {
-            20.0 + 28.0 + 14.0 + 166.0 + 12.0 + 3.0 * 74.0 + 8.0
+            20.0 + 28.0 + 14.0 + 166.0 + 12.0 + 3.0 * 74.0 + 8.0 + 56.0
         }
     }
 
@@ -1649,6 +1685,32 @@ impl HumApp {
             self.roll_snapshot(r);
             self.roll_set_length(r, lengths[i], false);
             r.fitted = false;
+        }
+
+        // Another layer with this layer's sound (and FX), empty.
+        let more = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 46.0), inner.max);
+        let tap = self.touches.button(Id::unique("roll-new-same"), more);
+        widgets::surface(
+            p,
+            more,
+            23.0,
+            widgets::pressed(theme::SURFACE_3, tap.down),
+            theme::VIOLET,
+        );
+        theme::text(
+            p,
+            more.center(),
+            Align2::CENTER_CENTER,
+            "+ New layer with this sound",
+            inter(14.0, 600),
+            theme::TEXT,
+        );
+        if tap.clicked {
+            if let Some(new) = self.duplicate_layer(r.slot, false) {
+                self.pending_roll = Some(new);
+                self.show_toast(&format!("Layer {}: same sound, ready to draw", new + 1));
+                return true;
+            }
         }
 
         let scale = roll::scale_pitches(&self.st.keymap());

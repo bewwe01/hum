@@ -2,7 +2,8 @@
 
 mod beats;
 mod boing;
-mod haze;
+mod fx;
+pub use fx::FxTarget;
 mod looper;
 pub use looper::layer_color;
 mod play;

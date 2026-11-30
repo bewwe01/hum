@@ -683,11 +683,17 @@ pub struct BoingSynth {
     pub params: [Params; SLOTS],
     voices: [BVoice; VOICES],
     coefs: [SlotCoefs; SLOTS],
-    bus: [[[f32; 2]; MAX_BLOCK]; SLOTS],
-    send: [[[f32; 2]; MAX_BLOCK]; SLOTS],
-    comp: [Comp; SLOTS],
+    /// One mix bus per (slot, route) "lane"; see [`ROUTES`].
+    bus: [[[f32; 2]; MAX_BLOCK]; LANES],
+    comp: [Comp; LANES],
     used: [bool; SLOTS],
+    lane_used: [bool; LANES],
 }
+
+/// Output buses the engine can route a part to (the mix, then one per loop
+/// layer with FX on).
+pub const ROUTES: usize = 9;
+const LANES: usize = SLOTS * ROUTES;
 
 impl BoingSynth {
     pub fn new(sample_rate: f32) -> Box<Self> {
@@ -704,10 +710,10 @@ impl BoingSynth {
             params,
             voices,
             coefs: [SlotCoefs::default(); SLOTS],
-            bus: [[[0.0; 2]; MAX_BLOCK]; SLOTS],
-            send: [[[0.0; 2]; MAX_BLOCK]; SLOTS],
-            comp: [Comp::default(); SLOTS],
+            bus: [[[0.0; 2]; MAX_BLOCK]; LANES],
+            comp: [Comp::default(); LANES],
             used: [false; SLOTS],
+            lane_used: [false; LANES],
         })
     }
 
@@ -789,21 +795,29 @@ impl BoingSynth {
         }
     }
 
-    /// Render `n` frames and add them to the buses. `macros(part)` gives
+    /// Render `n` frames and add them to the buses. `route(part)` picks
+    /// the bus (index into `buses`, below [`ROUTES`]), `macros(part)` gives
     /// each part's mix settings; `pitch` is a global pitch offset (Drag).
     pub fn render(
         &mut self,
         n: usize,
-        buses: &mut Buses,
+        buses: &mut [Buses],
+        route: impl Fn(u8) -> usize,
         pitch: f32,
         macros: impl Fn(u8) -> Macros,
     ) {
         let n = n.min(MAX_BLOCK);
         let sr = self.sample_rate;
         self.used = [false; SLOTS];
+        self.lane_used = [false; LANES];
         for v in self.voices.iter() {
             if v.active {
                 self.used[v.slot] = true;
+                let lane = v.slot * ROUTES + route(v.part).min(ROUTES - 1);
+                if !self.lane_used[lane] {
+                    self.lane_used[lane] = true;
+                    self.bus[lane][..n].fill([0.0; 2]);
+                }
             }
         }
         for s in 0..SLOTS {
@@ -830,8 +844,6 @@ impl BoingSynth {
             }
             c.body = Biquad::peaking(c.eq[0].exp(), c.eq[1].exp(), c.eq[2], sr);
             c.notch = Biquad::peaking(c.eq[3].exp(), 2.5, -c.eq[4], sr);
-            self.bus[s][..n].fill([0.0; 2]);
-            self.send[s][..n].fill([0.0; 2]);
         }
         let dt_s = 1.0 / sr;
         let fade_step = 1.0 / (0.003 * sr);
@@ -843,6 +855,7 @@ impl BoingSynth {
             let pr = self.params[slot];
             let c = self.coefs[slot];
             let m = macros(self.voices[vi].part);
+            let lane = slot * ROUTES + route(self.voices[vi].part).min(ROUTES - 1);
             let v = &mut self.voices[vi];
             let pan = m.pan.clamp(-1.0, 1.0);
             let (pl, prr) = (
@@ -989,7 +1002,7 @@ impl BoingSynth {
                         out *= v.fade;
                     }
                 }
-                let bus = &mut self.bus[slot][i];
+                let bus = &mut self.bus[lane][i];
                 bus[0] += out * pl;
                 bus[1] += out * prr;
                 v.t += dt_s;
@@ -1016,10 +1029,14 @@ impl BoingSynth {
         }
 
         // ---- per-slot compression and sends
-        for s in 0..SLOTS {
-            if !self.used[s] {
+        for lane in 0..LANES {
+            if !self.lane_used[lane] {
                 continue;
             }
+            let (s, r) = (lane / ROUTES, lane % ROUTES);
+            let Some(buses) = buses.get_mut(r) else {
+                continue;
+            };
             let pr = &self.params[s];
             let amount = pr[p::COMP];
             let threshold = 0.5 - 0.42 * amount; // ~ -6 .. -22 dBFS
@@ -1027,9 +1044,9 @@ impl BoingSynth {
             let makeup = 1.0 + amount * 1.2;
             let att = 1.0 - (-1.0 / (0.004 * sr)).exp();
             let rel = 1.0 - (-1.0 / (0.12 * sr)).exp();
-            let comp = &mut self.comp[s];
+            let comp = &mut self.comp[lane];
             for i in 0..n {
-                let [l, r] = self.bus[s][i];
+                let [l, r] = self.bus[lane][i];
                 let mut g = 1.0;
                 if amount > 0.0 {
                     let lvl = l.abs().max(r.abs());

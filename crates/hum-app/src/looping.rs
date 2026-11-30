@@ -55,6 +55,14 @@ impl HumApp {
             });
         }
         cmds.push(Cmd::EndLayer(layer_id));
+        // The layer's FX (after the layer: loading it resets them).
+        for (fx, &amount) in layer.fx.amounts().0.iter().enumerate() {
+            cmds.push(Cmd::Fx {
+                slot: 1 + layer_id,
+                fx: fx as u8,
+                amount,
+            });
+        }
         cmds
     }
 
@@ -69,6 +77,26 @@ impl HumApp {
     /// LoopStarted / LayerCaptured / LayerNote or CaptureFailed).
     pub(crate) fn capture(&mut self) {
         self.send(Cmd::Capture);
+    }
+
+    /// A new layer with the same sound, mix and FX as `slot` (and its
+    /// notes, or none). Returns the new layer's slot.
+    pub(crate) fn duplicate_layer(&mut self, slot: usize, with_notes: bool) -> Option<usize> {
+        let mut copy = self.layer(slot)?.clone();
+        if !with_notes {
+            copy.notes.clear();
+        }
+        copy.muted = false;
+        let looper = self.st.looper.as_mut()?;
+        let Some(free) = looper.layers.iter().position(Option::is_none) else {
+            self.show_toast("All 8 layers are full: delete one first");
+            return None;
+        };
+        looper.layers[free] = Some(copy);
+        looper.order.push(free as u8);
+        self.redo.clear();
+        self.send_layer(free);
+        Some(free)
     }
 
     pub(crate) fn layer(&self, slot: usize) -> Option<&LoopLayer> {

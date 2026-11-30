@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use hum_engine::engine::{
     ATTACK_DEFAULT, LAYERS, PAD_X_DEFAULT, PAD_Y_DEFAULT, RELEASE_DEFAULT, VOLUME_DEFAULT,
 };
+use hum_engine::fxchain;
 use hum_engine::presets::{self, PRESETS};
 use hum_engine::scale::{KeyMap, Scale, DEFAULT_OCTAVE, MAX_OCTAVE, MIN_OCTAVE};
 use hum_engine::transport::{DEFAULT_BPM, DEFAULT_PATTERNS, MAX_BPM, MIN_BPM};
@@ -39,6 +40,8 @@ pub struct LoopLayer {
     /// Reverb send, 0..1.
     pub reverb: f32,
     pub notes: Vec<LoopNote>,
+    /// This layer's own FX.
+    pub fx: FxSettings,
 }
 
 impl Default for LoopLayer {
@@ -51,6 +54,7 @@ impl Default for LoopLayer {
             pan: 0.0,
             reverb: 0.3,
             notes: Vec::new(),
+            fx: FxSettings::default(),
         }
     }
 }
@@ -120,7 +124,10 @@ pub struct Saved {
     pub play_mode: crate::keyboard::PlayMode,
     /// One note at a time with glides between notes.
     pub legato: Legato,
-    /// Haze effect amounts.
+    /// FX on the whole mix.
+    pub fx: FxSettings,
+    /// Haze amounts from before FX (read once, then moved into `fx`).
+    #[serde(skip_serializing)]
     pub haze: Haze,
     /// How deep the Drag button drags.
     pub drag: DragDepth,
@@ -197,7 +204,7 @@ pub fn default_boing() -> Vec<Option<BoingPreset>> {
         .collect()
 }
 
-/// The five Haze amounts, 0..1.
+/// The five Haze amounts (saved by versions before 0.8; see `FxSettings`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Haze {
@@ -209,26 +216,6 @@ pub struct Haze {
 }
 
 impl Haze {
-    pub fn amounts(&self) -> hum_engine::haze::HazeAmounts {
-        hum_engine::haze::HazeAmounts {
-            drive: self.drive,
-            crush: self.crush,
-            tape: self.tape,
-            shimmer: self.shimmer,
-            pump: self.pump,
-        }
-    }
-
-    pub fn from_amounts(a: hum_engine::haze::HazeAmounts) -> Self {
-        Self {
-            drive: a.drive,
-            crush: a.crush,
-            tape: a.tape,
-            shimmer: a.shimmer,
-            pump: a.pump,
-        }
-    }
-
     pub fn values_mut(&mut self) -> [&mut f32; 5] {
         [
             &mut self.drive,
@@ -240,7 +227,113 @@ impl Haze {
     }
 
     pub fn is_off(&self) -> bool {
+        [self.drive, self.crush, self.tape, self.shimmer, self.pump]
+            .iter()
+            .all(|&v| v <= 0.0)
+    }
+}
+
+/// One effect: switched on or off, and its amount (kept while off).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FxSetting {
+    pub on: bool,
+    pub amount: f32,
+}
+
+impl Default for FxSetting {
+    fn default() -> Self {
+        Self {
+            on: false,
+            amount: 0.5,
+        }
+    }
+}
+
+/// FX settings, stored by effect key so they survive new effects.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FxSettings {
+    pub fx: std::collections::BTreeMap<String, FxSetting>,
+}
+
+impl FxSettings {
+    pub fn get(&self, i: usize) -> FxSetting {
+        let info = &fxchain::FX[i];
+        self.fx.get(info.key).copied().unwrap_or(FxSetting {
+            on: false,
+            amount: info.default,
+        })
+    }
+
+    pub fn set(&mut self, i: usize, value: FxSetting) {
+        self.fx.insert(fxchain::FX[i].key.to_owned(), value);
+    }
+
+    /// What the engine plays: the amount of each effect that is on.
+    pub fn amounts(&self) -> fxchain::FxAmounts {
+        let mut a = fxchain::FxAmounts::default();
+        for (i, v) in a.0.iter_mut().enumerate() {
+            let s = self.get(i);
+            *v = if s.on { s.amount } else { 0.0 };
+        }
+        a
+    }
+
+    pub fn is_off(&self) -> bool {
         self.amounts().is_off()
+    }
+
+    pub fn count_on(&self) -> usize {
+        (0..fxchain::COUNT).filter(|&i| self.get(i).on).count()
+    }
+
+    /// Switch every effect off (amounts are kept).
+    pub fn all_off(&mut self) {
+        for i in 0..fxchain::COUNT {
+            let s = self.get(i);
+            self.set(i, FxSetting { on: false, ..s });
+        }
+    }
+
+    /// Turn on exactly the effects with an amount in `a`.
+    pub fn from_amounts(a: &fxchain::FxAmounts) -> Self {
+        let mut s = Self::default();
+        for (i, &v) in a.0.iter().enumerate() {
+            if v > 0.0 {
+                s.set(
+                    i,
+                    FxSetting {
+                        on: true,
+                        amount: v,
+                    },
+                );
+            }
+        }
+        s
+    }
+
+    pub fn from_haze(h: &Haze) -> Self {
+        let mut a = fxchain::FxAmounts::default();
+        a.0[fxchain::DRIVE] = h.drive;
+        a.0[fxchain::CRUSH] = h.crush;
+        a.0[fxchain::TAPE] = h.tape;
+        a.0[fxchain::SHIMMER] = h.shimmer;
+        a.0[fxchain::PUMP] = h.pump;
+        Self::from_amounts(&a)
+    }
+
+    /// Drop unknown effects and clamp amounts.
+    pub fn sanitize(&mut self) {
+        self.fx
+            .retain(|k, _| fxchain::FX.iter().any(|info| info.key == k));
+        for v in self.fx.values_mut() {
+            v.amount = if v.amount.is_finite() {
+                v.amount.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+        }
     }
 }
 
@@ -308,6 +401,7 @@ impl Default for Saved {
             looper: None,
             play_mode: crate::keyboard::PlayMode::Scale,
             legato: Legato::Auto,
+            fx: FxSettings::default(),
             haze: Haze::default(),
             drag: DragDepth::Drag,
             stutter: 8,
@@ -373,6 +467,17 @@ impl Saved {
         }
         for v in self.haze.values_mut() {
             *v = unit(*v, 0.0);
+        }
+        // Haze (before 0.8) becomes the mix FX.
+        if !self.haze.is_off() && self.fx.fx.is_empty() {
+            self.fx = FxSettings::from_haze(&self.haze);
+        }
+        self.haze = Haze::default();
+        self.fx.sanitize();
+        if let Some(looper) = self.looper.as_mut() {
+            for layer in looper.layers.iter_mut().flatten() {
+                layer.fx.sanitize();
+            }
         }
         if ![8, 16].contains(&self.stutter) {
             self.stutter = 8;
@@ -540,5 +645,39 @@ mod tests {
         store.save(&s);
         assert_eq!(store.load(), s);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod fx_tests {
+    use super::*;
+
+    #[test]
+    fn haze_moves_into_fx() {
+        let json = r#"{"haze":{"drive":0.4,"shimmer":0.6}}"#;
+        let st: Saved = serde_json::from_str(json).unwrap();
+        let st = st.sanitized();
+        let a = st.fx.amounts();
+        assert_eq!(a.0[fxchain::DRIVE], 0.4);
+        assert_eq!(a.0[fxchain::SHIMMER], 0.6);
+        assert_eq!(st.fx.count_on(), 2);
+        let saved = serde_json::to_string(&st).unwrap();
+        assert!(!saved.contains("haze"), "{saved}");
+    }
+
+    #[test]
+    fn off_keeps_the_amount() {
+        let mut fx = FxSettings::default();
+        fx.set(
+            fxchain::ECHO,
+            FxSetting {
+                on: true,
+                amount: 0.7,
+            },
+        );
+        assert_eq!(fx.amounts().0[fxchain::ECHO], 0.7);
+        fx.all_off();
+        assert!(fx.is_off());
+        assert_eq!(fx.get(fxchain::ECHO).amount, 0.7);
     }
 }

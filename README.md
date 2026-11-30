@@ -23,10 +23,17 @@ Runs on Android (an APK for arm64 phones) and Windows (`Hum.exe`).
   or drum-name rows, a chord stamp, quantize, humanize, duplicate,
   transpose and loop length. Every sound works in it, and the loop keeps
   playing while you edit.
-- **Haze:** effects on the whole mix: Distortion, Crush (8-bit), Tape
-  (wobble, hiss, crackle), Shimmer (a huge reverb that climbs an octave)
-  and Pump (the mix ducks on every beat). *Haunted* sets them all at once.
-  Exports include them.
+- **FX:** ten effects, each switched on with a tap and set with a
+  slider: Distortion, Crush (8-bit), Tape (wobble, hiss, crackle), Muffle
+  (low-pass), Chorus, Chop (1/16 gate), Echo (dotted 1/8), Space (big
+  reverb), Shimmer (reverb an octave up) and Pump (ducks on every beat).
+  One set works on everything you hear (the FX button on Play); every loop
+  layer has its own set too (the FX button in the piano roll or the layer's
+  sheet), so only that instrument is affected. *Haunted* turns on a dark
+  mix at once. Exports include them.
+- **Several layers, one instrument:** *Copy layer* (layer sheet) and *New
+  layer with this sound* (piano roll Tools) make another layer with the
+  same sound, mix and FX.
 - **Drag, Stutter, Tape stop:** buttons on the Play screen. Drag takes
   everything, loops included, down 3 semitones at 80 % speed (or 5 at
   70 %). Hold Stutter to repeat the last 1/8 or 1/16 note; hold Tape stop
@@ -59,7 +66,7 @@ the small Gradle project and manifest needed to package the APK.
 crates/
   hum-engine/   pure DSP: oscillators, filters, envelopes, effects, limiter,
                 presets (the 73-sound table), scales, arpeggiator, beat
-                sequencer, looper, Haze effects, drag, stutter, tape stop. No platform code, fully host-testable.
+                sequencer, looper, FX chains, drag, stutter, tape stop. No platform code, fully host-testable.
   hum-app/      egui UI + cpal audio glue. cdylib for Android, binary for desktop.
   hum-tools/    `render`: renders sounds to .wav and prints measurements.
 android/        minimal NativeActivity Gradle project (no Java/Kotlin code)
@@ -90,7 +97,7 @@ the phone layouts.
 | `Z S X D C V G B H N J M` | one octave (Z = C, S = C#, …) |
 | `Q 2 W 3 E R 5 T 6 Y 7 U I` | the next octave |
 | Page Up / Page Down | octave up / down |
-| F1 … F7 | Play, Sounds, Loop, Beats, Piano roll, Synth, Haze |
+| F1 … F7 | Play, Sounds, Loop, Beats, Piano roll, Synth, FX |
 | Space | Loop (capture what you just played) |
 | Ctrl+Z / Ctrl+Y | undo / redo (loop layers, or the piano roll when it is open) |
 | Ctrl+F | search sounds |
@@ -188,8 +195,8 @@ each module) check:
 - legato keeps one voice,
 - half-time, swing and triplet rolls put drum hits on the right sample,
 - Drag lowers pitch by the right amount and keeps the user's tempo,
-- every Haze effect at full stays below 0 dBFS and the shimmer's feedback
-  dies away, Stutter repeats its slice exactly and Tape stop ends silent.
+- every FX effect at full stays below 0 dBFS and the shimmer's feedback
+  dies away, a layer's FX change only that layer, Stutter repeats its slice exactly and Tape stop ends silent.
 
 ## Listen to the sounds
 
@@ -250,11 +257,17 @@ up to 7 unison voices, a sub, 2-op FM, ring mod, a state-variable filter
 (LP/BP/HP, 24 dB cascade, formant mode) with key tracking and an envelope,
 amp, filter and pitch envelopes, one LFO (tempo-sync option), glide, drive and
 a bit-crusher. Shared bus: chorus, tempo-aware ping-pong delay,
-Freeverb-style reverb (the REVERB knob is the send), then Haze (drive,
-crush, tape, shimmer in the reverb's feedback, pump), stutter / tape stop
+Freeverb-style reverb (the REVERB knob is the send), then the mix FX chain
+(shimmer in the reverb's feedback), stutter / tape stop
 from a 2-second history of the mix, a bus compressor and a soft limiter with
 an instant-attack peak follower, which bounds the output below 0 dBFS by
 construction. Control changes are smoothed every 16 samples.
+
+**FX per layer.** A loop layer with FX on renders into its own buses and
+goes through its own chain (Muffle, Distortion, Crush, Tape, Chorus, Chop,
+Echo, Pump; Space and Shimmer feed the shared reverb) before the mix. Each
+layer has its own SoundFont player so SoundFont instruments can be treated
+alone; a player only renders while its layer has notes or a tail.
 
 **One clock.** Beats, the looper and the arpeggiator share one transport,
 counted in sixteenth-note steps from an exact sample position. The engine

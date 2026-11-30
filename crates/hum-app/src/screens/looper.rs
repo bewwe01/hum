@@ -793,28 +793,48 @@ impl HumApp {
             self.toggle_tidy(slot);
         }
         y += 48.0 + 10.0;
-        let notes = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 48.0));
-        let tap = self
-            .touches
-            .button(Id::unique(("layer-sheet-notes", slot)), notes);
-        widgets::surface(
-            p,
-            notes,
-            24.0,
-            widgets::pressed(theme::SURFACE_3, tap.down),
-            theme::VIOLET,
-        );
-        theme::text(
-            p,
-            notes.center(),
-            Align2::CENTER_CENTER,
-            "Edit notes in the piano roll",
-            inter(14.0, 600),
-            theme::TEXT,
-        );
-        if tap.clicked {
-            close = true;
-            self.open_roll(slot);
+        // Piano roll, FX and Copy.
+        let w3 = (inner.width() - 2.0 * gap) / 3.0;
+        let cell =
+            |k: f32| Rect::from_min_size(pos2(inner.left() + k * (w3 + gap), y), vec2(w3, 48.0));
+        let fx_on = !layer.fx.is_off();
+        let buttons = [
+            ("layer-sheet-notes", "Piano roll", true),
+            ("layer-sheet-fx", "FX", fx_on),
+            ("layer-sheet-copy", "Copy layer", false),
+        ];
+        for (k, (id, label, lit)) in buttons.into_iter().enumerate() {
+            let r = cell(k as f32);
+            let tap = self.touches.button(Id::unique((id, slot)), r);
+            let (fill, border, color) = if k == 1 && lit {
+                (theme::VIOLET, theme::VIOLET_LIGHT, theme::ON_VIOLET)
+            } else if k == 0 {
+                (theme::SURFACE_3, theme::VIOLET, theme::TEXT)
+            } else {
+                (theme::SURFACE_2, theme::LINE, theme::TEXT)
+            };
+            widgets::surface(p, r, 24.0, widgets::pressed(fill, tap.down), border);
+            let text = theme::fit(p, label, inter(14.0, 600), r.width() - 12.0);
+            theme::text(
+                p,
+                r.center(),
+                Align2::CENTER_CENTER,
+                &text,
+                inter(14.0, 600),
+                color,
+            );
+            if tap.clicked {
+                close = true;
+                match k {
+                    0 => self.open_roll(slot),
+                    1 => self.fx_open = Some(crate::screens::FxTarget::Layer(slot)),
+                    _ => {
+                        if let Some(new) = self.duplicate_layer(slot, true) {
+                            self.show_toast(&format!("Copied to Layer {}", new + 1));
+                        }
+                    }
+                }
+            }
         }
         y += 48.0 + 10.0;
         let delete = Rect::from_min_size(pos2(inner.left(), y), vec2(w, 48.0));

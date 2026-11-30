@@ -47,7 +47,7 @@ impl HumApp {
             return;
         };
         let steps = looper.steps;
-        // The loop is exported as it sounds: with Haze and Drag.
+        // The loop is exported as it sounds: with FX and Drag.
         let (semis, tempo) = if self.drag_on {
             self.st.drag.semis_tempo()
         } else {
@@ -64,7 +64,13 @@ impl HumApp {
         cmds.push(Cmd::LoopPlay(true));
         let loop_seconds =
             f64::from(steps) / 4.0 * 60.0 / (f64::from(self.st.bpm) * f64::from(tempo));
-        let haze = self.st.haze.amounts();
+        for (fx, &amount) in self.st.fx.amounts().0.iter().enumerate() {
+            cmds.push(Cmd::Fx {
+                slot: 0,
+                fx: fx as u8,
+                amount,
+            });
+        }
         let soundfont = self.with_audio(|a| a.soundfont()).flatten();
         let volume = self.st.volume;
         let platform = self.platform.clone();
@@ -76,12 +82,10 @@ impl HumApp {
                 let shared = Arc::new(Shared::default());
                 shared.volume.set(volume);
                 shared.reverb.set(0.0);
-                shared.set_haze(haze);
                 let mut engine = Engine::new(RATE as f32, shared);
                 if let Some(sf) = soundfont {
-                    let settings = rustysynth::SynthesizerSettings::new(RATE as i32);
-                    if let Ok(synth) = rustysynth::Synthesizer::new(&sf, &settings) {
-                        engine.set_synth(Box::new(synth));
+                    if let Ok(bank) = hum_engine::engine::SfBank::new(&sf, RATE as i32) {
+                        engine.set_synth(bank);
                     }
                 }
                 for cmd in cmds {
