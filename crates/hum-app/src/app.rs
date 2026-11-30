@@ -71,6 +71,8 @@ pub enum Sheet {
     BeatStyle,
     /// Piano roll helpers (quantize, chords, loop length...).
     RollTools,
+    /// BOING SYNTH presets: choose, save, rename, reset.
+    BoingPresets,
     /// Loop length for a first, drawn layer.
     NewLayer,
     /// Mix settings for one loop layer.
@@ -99,6 +101,11 @@ pub struct HumApp {
     pub(crate) roll_mode: bool,
     /// The piano roll, when open.
     pub(crate) roll: Option<crate::screens::RollUi>,
+    /// The BOING SYNTH editor is open, on this section.
+    pub(crate) boing_open: bool,
+    pub(crate) boing_section: usize,
+    /// Last knob tapped and when (double tap resets it).
+    pub(crate) boing_tap: (usize, f64),
     /// The performance buttons were drawn this frame.
     pub(crate) fx_seen: bool,
     pub(crate) sheet: Option<Sheet>,
@@ -192,6 +199,9 @@ impl HumApp {
             roll_mode: false,
             fx_seen: false,
             roll: None,
+            boing_open: false,
+            boing_section: 2,
+            boing_tap: (usize::MAX, 0.0),
             sheet: None,
             status: status.expect("audio host was just created"),
             now: 0.0,
@@ -223,6 +233,7 @@ impl HumApp {
             #[cfg(not(target_os = "android"))]
             shots: crate::devshots::Shots::from_env(),
         };
+        app.refresh_boing_catalog();
         app.sync_engine();
         app
     }
@@ -264,6 +275,7 @@ impl HumApp {
             });
         }
         self.send(Cmd::HalfTime(self.st.half_time));
+        self.send_boing_all();
         self.send(Cmd::Swing(self.st.swing));
         self.send(Cmd::ClearAll);
         if let Some(looper) = &self.st.looper {
@@ -352,6 +364,8 @@ impl HumApp {
         let inst = self.instrument();
         let note = if inst.drums {
             38
+        } else if inst.group == Group::Boing {
+            37 // C#2: the pitch GHANAPIANO was matched at
         } else if inst.low {
             48
         } else {
@@ -575,6 +589,8 @@ impl HumApp {
             self.settings_screen(ui, content);
         } else if self.haze_open {
             self.haze_screen(ui, content);
+        } else if self.boing_open {
+            self.boing_screen(ui, content);
         } else if self.roll.is_some() && self.assign_layer.is_none() {
             self.roll_screen(ui, content);
         } else {
@@ -600,7 +616,7 @@ impl HumApp {
         }
         self.touches.set_blocked(false);
         if let Some(sheet) = self.sheet {
-            self.sheet_ui(ui.painter(), full, safe, sheet);
+            self.sheet_ui(ui, full, safe, sheet);
         }
 
         if !self.keyboard_seen {
@@ -651,6 +667,8 @@ impl HumApp {
             self.settings_open = false;
         } else if self.haze_open {
             self.haze_open = false;
+        } else if self.boing_open {
+            self.boing_open = false;
         } else if self.roll.is_some() && self.assign_layer.is_none() {
             self.close_roll();
         } else if self.tab != Tab::Play {
@@ -823,7 +841,9 @@ impl HumApp {
     // ------------------------------------------------------------------
     // Sheets (key picker, scale picker, clear-all confirmation)
 
-    fn sheet_ui(&mut self, p: &Painter, full: Rect, safe: Rect, sheet: Sheet) {
+    fn sheet_ui(&mut self, ui: &mut egui::Ui, full: Rect, safe: Rect, sheet: Sheet) {
+        let painter = ui.painter().clone();
+        let p = &painter;
         p.rect_filled(full, 0.0, theme::alpha(egui::Color32::BLACK, 0.6));
         let width = safe.width() - 2.0 * theme::PAD;
         let height = match sheet {
@@ -832,6 +852,7 @@ impl HumApp {
             Sheet::ConfirmClearAll => 20.0 + 28.0 + 8.0 + 40.0 + 16.0 + 48.0 + 20.0,
             Sheet::BeatStyle => 20.0 + 28.0 + 14.0 + 3.0 * 64.0 + 4.0 + 56.0 + 20.0,
             Sheet::RollTools => self.roll_tools_height(),
+            Sheet::BoingPresets => self.boing_presets_height(),
             Sheet::NewLayer => 20.0 + 28.0 + 8.0 + 40.0 + 16.0 + 48.0 + 20.0,
             Sheet::Layer(_) if self.landscape => 20.0 + 28.0 + 14.0 + 3.0 * 56.0 + 20.0,
             Sheet::Layer(_) => {
@@ -853,6 +874,7 @@ impl HumApp {
             Sheet::ConfirmClearAll => "Clear all layers?",
             Sheet::BeatStyle => "Beat styles",
             Sheet::RollTools => "Tools",
+            Sheet::BoingPresets => "Boing presets",
             Sheet::NewLayer => "Draw a layer",
             Sheet::Layer(_) => "",
         };
@@ -887,6 +909,11 @@ impl HumApp {
             }
             Sheet::RollTools => {
                 if self.roll_tools_sheet(p, inner, top) {
+                    close = true;
+                }
+            }
+            Sheet::BoingPresets => {
+                if self.boing_presets_sheet(ui, p, inner, top) {
                     close = true;
                 }
             }

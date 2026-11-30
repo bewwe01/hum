@@ -958,3 +958,119 @@ fn reloading_a_layer_while_it_plays_leaves_nothing_stuck() {
     render(&mut e, 48_000 * 8, &mut tail);
     assert_eq!(e.active_voices(), 0, "nothing hangs after an edit");
 }
+
+#[test]
+fn boing_synth_rises_stays_bounded_and_frees_its_voices() {
+    use hum_engine::boing::{self, p, FACTORY};
+    for slot in 0..FACTORY.len() as u16 {
+        let mut e = engine();
+        e.shared().volume.set(1.0);
+        e.handle(Cmd::SetSound(boing::BASE + slot));
+        e.handle(Cmd::NoteOn {
+            note: 37,
+            velocity: 127,
+        });
+        let mut out = Vec::new();
+        render(&mut e, 48_000 / 2, &mut out);
+        e.handle(Cmd::NoteOff { note: 37 });
+        render(&mut e, 48_000 * 3, &mut out);
+        assert!(out.iter().all(|s| s.is_finite()), "slot {slot}");
+        assert!(
+            peak(&out) < 1.0 && peak(&out) > 0.05,
+            "slot {slot}: peak {}",
+            peak(&out)
+        );
+        assert_eq!(e.active_voices(), 0, "slot {slot}: voices freed");
+        assert!(
+            peak(&out[out.len() - 9_600..]) < 1.0e-3,
+            "slot {slot}: silent at the end"
+        );
+    }
+    // The pitch rises: count zero crossings early and late in a dry note.
+    let mut e = engine();
+    e.handle(Cmd::BoingParam {
+        slot: 0,
+        param: p::WAVE as u8,
+        value: 0.0,
+    });
+    for (param, value) in [
+        (p::SINE, 0.0),
+        (p::T_LEVEL, 0.0),
+        (p::REVERB, 0.0),
+        (p::F_CUTOFF, 12_000.0),
+        (p::BODY_GAIN, 0.0),
+        (p::NOTCH_DEPTH, 0.0),
+        (p::FM_AMOUNT, 0.0),
+        (p::A_DECAY, 4.0),
+        (p::A_SUSTAIN, 1.0),
+    ] {
+        e.handle(Cmd::BoingParam {
+            slot: 0,
+            param: param as u8,
+            value,
+        });
+    }
+    e.handle(Cmd::SetSound(boing::BASE));
+    e.handle(Cmd::NoteOn {
+        note: 57,
+        velocity: 100,
+    }); // A3, 220 Hz
+    let mut out = Vec::new();
+    render(&mut e, 48_000 / 2, &mut out);
+    let early = frequency(&out[..2 * 2_400]);
+    let late = frequency(&out[2 * 14_400..2 * 24_000]);
+    assert!(
+        (early / 220.0 - 1.0).abs() < 0.12,
+        "starts on the note: {early}"
+    );
+    assert!(
+        (late / 440.0 - 1.0).abs() < 0.05,
+        "an octave up after the rise: {late}"
+    );
+}
+
+#[test]
+fn boing_parameter_changes_do_not_click() {
+    use hum_engine::boing::{self, p};
+    let mut e = engine();
+    e.handle(Cmd::BoingParam {
+        slot: 0,
+        param: p::A_SUSTAIN as u8,
+        value: 1.0,
+    });
+    e.handle(Cmd::SetSound(boing::BASE));
+    e.handle(Cmd::NoteOn {
+        note: 45,
+        velocity: 100,
+    });
+    let mut out = Vec::new();
+    render(&mut e, 24_000, &mut out);
+    for (param, value) in [(p::BODY_GAIN, -6.0), (p::VOLUME, 0.5), (p::A_SUSTAIN, 0.4)] {
+        e.handle(Cmd::BoingParam {
+            slot: 0,
+            param: param as u8,
+            value,
+        });
+        render(&mut e, 4_800, &mut out);
+    }
+    // Compare with the same note left alone: changes may not add jumps.
+    let mut quiet = engine();
+    quiet.handle(Cmd::BoingParam {
+        slot: 0,
+        param: p::A_SUSTAIN as u8,
+        value: 1.0,
+    });
+    quiet.handle(Cmd::SetSound(boing::BASE));
+    quiet.handle(Cmd::NoteOn {
+        note: 45,
+        velocity: 100,
+    });
+    let mut base = Vec::new();
+    render(&mut quiet, 24_000 + 3 * 4_800, &mut base);
+    let changed = max_step(&out[2 * 24_000..]);
+    let natural = max_step(&base[2 * 24_000..]);
+    assert!(
+        changed < natural * 1.25 + 0.01,
+        "step {changed} vs {natural}"
+    );
+}

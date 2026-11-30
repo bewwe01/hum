@@ -4,6 +4,7 @@
 //! Sounds are saved by a stable key: synth sounds by their name (as in
 //! earlier versions), SoundFont sounds as `gm:<bank>:<program>`.
 
+use hum_engine::boing;
 use hum_engine::engine::{sf_sound, SoundId, SF_BASE};
 use hum_engine::presets::{self, PRESETS};
 use hum_engine::{Category, Wave};
@@ -18,13 +19,14 @@ pub enum Group {
     Wind,
     Synth,
     Crystal,
+    Boing,
     Drums,
     World,
     Fx,
 }
 
 impl Group {
-    pub const ALL: [Group; 11] = [
+    pub const ALL: [Group; 12] = [
         Group::Piano,
         Group::Keys,
         Group::Guitar,
@@ -33,6 +35,7 @@ impl Group {
         Group::Wind,
         Group::Synth,
         Group::Crystal,
+        Group::Boing,
         Group::Drums,
         Group::World,
         Group::Fx,
@@ -48,6 +51,7 @@ impl Group {
             Group::Wind => "Wind",
             Group::Synth => "Synth",
             Group::Crystal => "Crystal",
+            Group::Boing => "Boing",
             Group::Drums => "Drums",
             Group::World => "World",
             Group::Fx => "FX",
@@ -58,7 +62,7 @@ impl Group {
     fn glyph(self) -> Wave {
         match self {
             Group::Piano | Group::Keys => Wave::Triangle,
-            Group::Guitar | Group::Strings | Group::Synth => Wave::Saw,
+            Group::Guitar | Group::Strings | Group::Synth | Group::Boing => Wave::Saw,
             Group::Bass | Group::Wind => Wave::Sine,
             Group::World | Group::Crystal => Wave::Square,
             Group::Drums | Group::Fx => Wave::Noise,
@@ -127,10 +131,24 @@ fn parse_gm(key: &str) -> Option<(u16, u16)> {
     (b <= 128 && p <= 127).then_some((b, p))
 }
 
+/// Saved key of BOING SYNTH slot `slot`.
+pub fn boing_key(slot: usize) -> String {
+    format!("boing:{slot}")
+}
+
+/// The BOING SYNTH slot of a saved key.
+pub fn parse_boing(key: &str) -> Option<usize> {
+    let slot: usize = key.strip_prefix("boing:")?.parse().ok()?;
+    (slot < boing::SLOTS).then_some(slot)
+}
+
 /// The engine sound for a saved key (works before the SoundFont loads).
 pub fn sound_for_key(key: &str) -> Option<SoundId> {
     if let Some((b, p)) = parse_gm(key) {
         return Some(sf_sound(b, p));
+    }
+    if let Some(slot) = parse_boing(key) {
+        return Some(boing::BASE + slot as SoundId);
     }
     presets::find(key).map(|i| i as SoundId)
 }
@@ -141,6 +159,9 @@ pub fn is_valid_key(key: &str) -> bool {
 
 /// The saved key for an engine sound.
 pub fn key_for_sound(sound: SoundId) -> String {
+    if let Some(slot) = boing::slot_of(sound) {
+        return boing_key(slot);
+    }
     if sound >= SF_BASE {
         let rel = sound - SF_BASE;
         gm_key(rel / 128, rel % 128)
@@ -172,6 +193,9 @@ impl Catalog {
             items,
             soundfont_loaded: false,
         };
+        for (slot, (name, _)) in boing::FACTORY.iter().enumerate() {
+            catalog.items.push(boing_instrument(slot, name));
+        }
         catalog.sort();
         catalog
     }
@@ -212,6 +236,19 @@ impl Catalog {
         self.sort();
     }
 
+    /// Show the user's BOING SYNTH presets (slot and name).
+    pub fn set_boing_user(&mut self, presets: &[(usize, String)]) {
+        let factory = boing::FACTORY.len();
+        self.items
+            .retain(|i| parse_boing(&i.key).is_none_or(|slot| slot < factory));
+        for (slot, name) in presets {
+            if *slot >= factory && *slot < boing::SLOTS {
+                self.items.push(boing_instrument(*slot, name));
+            }
+        }
+        self.sort();
+    }
+
     pub fn index_of(&self, key: &str) -> Option<usize> {
         self.items.iter().position(|i| i.key == key)
     }
@@ -221,6 +258,9 @@ impl Catalog {
     pub fn get(&self, key: &str) -> Instrument {
         if let Some(i) = self.index_of(key) {
             return self.items[i].clone();
+        }
+        if let Some(slot) = parse_boing(key) {
+            return boing_instrument(slot, "Boing preset");
         }
         let (sound, group) = match parse_gm(key) {
             Some((b, p)) => (sf_sound(b, p), gm_group(b, p)),
@@ -239,6 +279,19 @@ impl Catalog {
     }
 }
 
+fn boing_instrument(slot: usize, name: &str) -> Instrument {
+    Instrument {
+        key: boing_key(slot),
+        name: name.to_owned(),
+        group: Group::Boing,
+        sound: boing::BASE + slot as SoundId,
+        wave: Wave::Saw,
+        reverb: 0.3,
+        low: true,
+        drums: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +303,15 @@ mod tests {
         assert_eq!(sound_for_key("gm:0:24"), Some(sf_sound(0, 24)));
         assert_eq!(key_for_sound(sf_sound(128, 0)), "gm:128:0");
         assert!(!is_valid_key("gm:3:200") && !is_valid_key("Nope"));
+        assert_eq!(sound_for_key("boing:0"), Some(boing::BASE));
+        assert_eq!(key_for_sound(boing::BASE + 5), "boing:5");
+        assert!(!is_valid_key("boing:8"));
+        let mut c = Catalog::new();
+        assert_eq!(c.get("boing:0").name, "GHANAPIANO");
+        c.set_boing_user(&[(5, "Mine".into())]);
+        assert_eq!(c.get("boing:5").name, "Mine");
+        c.set_boing_user(&[]);
+        assert_eq!(c.index_of("boing:5"), None);
     }
 
     #[test]
@@ -260,7 +322,7 @@ mod tests {
         assert_eq!(gm_group(0, 73), Group::Wind);
         assert_eq!(gm_group(128, 0), Group::Drums);
         let mut c = Catalog::new();
-        assert_eq!(c.items.len(), PRESETS.len());
+        assert_eq!(c.items.len(), PRESETS.len() + boing::FACTORY.len());
         c.add_soundfont(&[
             (0, 0, "Grand Piano".into()),
             (128, 0, "Standard".into()),
@@ -268,7 +330,7 @@ mod tests {
         ]);
         assert_eq!(
             c.items.len(),
-            PRESETS.len() + 2,
+            PRESETS.len() + boing::FACTORY.len() + 2,
             "only banks 0 and 128 are listed"
         );
         assert_eq!(c.get("gm:0:0").name, "Grand Piano");

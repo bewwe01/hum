@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use rustysynth::Synthesizer;
 
+use crate::boing::{self, BoingSynth};
 use crate::dsp::{smooth_coef, Rng, TAU};
 use crate::fx::{Chorus, Compressor, Delay, Limiter, Reverb};
 use crate::haze::{Glitch, Haze, HazeAmounts};
@@ -333,6 +334,12 @@ pub enum Cmd {
     ClearAll,
     /// One note at a time with legato glides (wind instruments).
     SetMono(bool),
+    /// Set BOING SYNTH parameter `param` of `slot` (see [`boing::PARAMS`]).
+    BoingParam {
+        slot: u8,
+        param: u8,
+        value: f32,
+    },
     /// Play `note` briefly in `sound` (any sound), apart from live playing
     /// and the loop; a new preview cuts the previous one.
     PreviewNote {
@@ -556,6 +563,7 @@ pub struct Engine {
     drum_pending_len: usize,
 
     haze: Haze,
+    boing: Box<BoingSynth>,
     haze_now: HazeAmounts,
     shimmer_fb: [f32; 2],
     glitch: Glitch,
@@ -651,6 +659,7 @@ impl Engine {
             drum_pending: [(0, 0, 0); 32],
             drum_pending_len: 0,
             haze: Haze::new(sample_rate),
+            boing: BoingSynth::new(sample_rate),
             haze_now: HazeAmounts::default(),
             shimmer_fb: [0.0; 2],
             glitch: Glitch::new(sample_rate),
@@ -740,7 +749,7 @@ impl Engine {
     }
 
     pub fn active_voices(&self) -> usize {
-        self.voices.iter().filter(|v| v.active).count()
+        self.voices.iter().filter(|v| v.active).count() + self.boing.active_voices()
     }
 
     /// Hand all queued [`EngineEvent`]s to `f` and clear the queue.
@@ -773,6 +782,7 @@ impl Engine {
                 for v in self.voices.iter_mut() {
                     v.kill();
                 }
+                self.boing.kill_all();
                 if let Some(sf) = self.sf.as_mut() {
                     sf.note_off_all(false);
                 }
@@ -783,6 +793,10 @@ impl Engine {
                     self.live_sound = sound;
                     self.update_delay();
                 }
+            }
+            Cmd::BoingParam { slot, param, value } => {
+                self.boing
+                    .set_param(usize::from(slot), usize::from(param), value);
             }
             Cmd::PreviewNote {
                 sound,
@@ -1328,6 +1342,11 @@ impl Engine {
     // Voices
 
     fn note_on(&mut self, part: u8, sound: SoundId, note: u8, velocity: u8) {
+        if let Some(slot) = boing::slot_of(sound) {
+            self.age += 1;
+            self.boing.note_on(slot, part, note, velocity, self.age);
+            return;
+        }
         if sound >= SF_BASE {
             self.sf_note_on(part, sound, note, velocity);
             return;
@@ -1357,6 +1376,7 @@ impl Engine {
     }
 
     fn note_off(&mut self, part: u8, note: u8) {
+        self.boing.note_off(part, note);
         for v in self.voices.iter_mut() {
             if v.active && v.gate && v.part == part && v.note == note {
                 v.note_off();
@@ -1370,6 +1390,7 @@ impl Engine {
     }
 
     fn release_part(&mut self, part: u8) {
+        self.boing.release_part(part);
         for v in self.voices.iter_mut() {
             if v.active && v.gate && v.part == part {
                 v.note_off();
@@ -1873,6 +1894,11 @@ impl Engine {
                     v.render(n, &ctx, &mut self.buses, 0);
                 }
             }
+            let macros = &self.macros;
+            self.boing
+                .render(n, &mut self.buses, self.drag_pitch, |part| {
+                    macros[(part as usize).min(PARTS - 1)]
+                });
             if let Some(sf) = self.sf.as_mut() {
                 sf.render(&mut self.sf_left[..n], &mut self.sf_right[..n]);
                 for i in 0..n {

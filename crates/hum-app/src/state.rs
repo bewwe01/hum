@@ -131,6 +131,66 @@ pub struct Saved {
     pub rolls: [u16; 4],
     pub half_time: bool,
     pub swing: f32,
+    /// BOING SYNTH slots: factory presets (possibly edited) and the user's
+    /// own presets; `None` is an empty user slot.
+    pub boing: Vec<Option<BoingPreset>>,
+}
+
+/// A BOING SYNTH preset: its name and the values that differ from its
+/// base (the factory preset for factory slots, GHANAPIANO otherwise).
+/// Values are stored by parameter key so presets survive new versions.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoingPreset {
+    pub name: String,
+    pub values: std::collections::BTreeMap<String, f32>,
+}
+
+/// The base parameters of a slot (before the saved changes).
+pub fn boing_base(slot: usize) -> hum_engine::boing::Params {
+    use hum_engine::boing;
+    if slot < boing::FACTORY.len() {
+        boing::factory(slot)
+    } else {
+        boing::GHANAPIANO
+    }
+}
+
+impl BoingPreset {
+    pub fn params(&self, slot: usize) -> hum_engine::boing::Params {
+        use hum_engine::boing;
+        let mut v = boing_base(slot);
+        for (i, d) in boing::PARAMS.iter().enumerate() {
+            if let Some(x) = self.values.get(d.key) {
+                v[i] = boing::clamp_param(i, *x);
+            }
+        }
+        v
+    }
+
+    /// Store `v` as the changes from the slot's base.
+    pub fn set_params(&mut self, slot: usize, v: &hum_engine::boing::Params) {
+        use hum_engine::boing;
+        let base = boing_base(slot);
+        self.values.clear();
+        for (i, d) in boing::PARAMS.iter().enumerate() {
+            if (v[i] - base[i]).abs() > 1.0e-6 {
+                self.values.insert(d.key.to_owned(), v[i]);
+            }
+        }
+    }
+}
+
+pub fn default_boing() -> Vec<Option<BoingPreset>> {
+    use hum_engine::boing;
+    (0..boing::SLOTS)
+        .map(|slot| {
+            boing::FACTORY.get(slot).map(|(name, _)| BoingPreset {
+                name: (*name).to_owned(),
+                ..BoingPreset::default()
+            })
+        })
+        .collect()
 }
 
 /// The five Haze amounts, 0..1.
@@ -251,6 +311,7 @@ impl Default for Saved {
             rolls: [0; 4],
             half_time: false,
             swing: 0.0,
+            boing: default_boing(),
         }
     }
 }
@@ -311,6 +372,22 @@ impl Saved {
             self.stutter = 8;
         }
         self.kit = self.kit.min(1);
+        // Factory slots always exist (with their names); others are optional.
+        let defaults = default_boing();
+        self.boing.resize(defaults.len(), None);
+        for (slot, d) in defaults.into_iter().enumerate() {
+            if let Some(d) = d {
+                let p = self.boing[slot].get_or_insert_with(|| d.clone());
+                p.name = d.name;
+            }
+            if let Some(p) = self.boing[slot].as_mut() {
+                p.values.retain(|_, v| v.is_finite());
+                if p.name.trim().is_empty() {
+                    p.name = format!("My Boing {}", slot + 1);
+                }
+                p.name.truncate(40);
+            }
+        }
         self.swing = unit(self.swing, 0.0);
         self.bpm = if self.bpm.is_finite() {
             self.bpm.clamp(MIN_BPM, MAX_BPM)

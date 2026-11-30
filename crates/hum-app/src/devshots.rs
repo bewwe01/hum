@@ -18,7 +18,7 @@ pub struct Shots {
     slot: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
 }
 
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 16] = [
     "play",
     "play-keys",
     "sounds",
@@ -33,6 +33,8 @@ const NAMES: [&str; 14] = [
     "beat-styles",
     "roll",
     "roll-tools",
+    "boing",
+    "boing-presets",
 ];
 
 impl Shots {
@@ -166,7 +168,18 @@ fn arrange(app: &mut HumApp, step: usize) {
             app.open_roll(1);
             app.send(Cmd::LoopPlay(true));
         }
-        _ => app.sheet = Some(Sheet::RollTools),
+        13 => app.sheet = Some(Sheet::RollTools),
+        14 => {
+            app.sheet = None;
+            app.close_roll();
+            app.tab = Tab::Play;
+            if let Some(i) = app.catalog.index_of("boing:0") {
+                app.select_sound(i);
+            }
+            app.boing_open = true;
+            app.boing_section = 2;
+        }
+        _ => app.sheet = Some(Sheet::BoingPresets),
     }
 }
 

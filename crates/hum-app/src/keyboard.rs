@@ -255,8 +255,19 @@ fn zones(mode: PlayMode, map: KeyMap, rect: Rect) -> Vec<Zone> {
 impl HumApp {
     /// Draw the playing surface for the current mode and play it.
     pub(crate) fn keyboard(&mut self, p: &Painter, rect: Rect, root_dots: bool) {
+        self.keyboard_mode(p, rect, root_dots, self.st.play_mode);
+    }
+
+    /// The playing surface in a given mode (the synth editor always shows
+    /// piano keys).
+    pub(crate) fn keyboard_mode(
+        &mut self,
+        p: &Painter,
+        rect: Rect,
+        root_dots: bool,
+        mode: PlayMode,
+    ) {
         self.keyboard_seen = true;
-        let mode = self.st.play_mode;
         let zones = zones(mode, self.st.keymap(), rect);
         let id = Id::unique("keyboard");
         self.touches.claim(id, rect);

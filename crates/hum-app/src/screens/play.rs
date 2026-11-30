@@ -23,8 +23,13 @@ impl HumApp {
 
         // ---- header: sound picker + settings button ----------------------
         let settings = Rect::from_min_size(pos2(rect.right() - 56.0, y), vec2(56.0, 56.0));
-        let picker =
-            Rect::from_min_max(pos2(rect.left(), y), pos2(settings.left() - 10.0, y + 56.0));
+        let mut picker_right = settings.left() - 10.0;
+        if self.boing_slot().is_some() {
+            let edit = Rect::from_min_size(pos2(picker_right - 64.0, y), vec2(64.0, 56.0));
+            picker_right = edit.left() - 8.0;
+            self.synth_edit_button(&p, edit);
+        }
+        let picker = Rect::from_min_max(pos2(rect.left(), y), pos2(picker_right, y + 56.0));
         self.sound_picker(&p, picker);
         self.settings_button(&p, settings);
         y += 56.0 + GAP;
@@ -149,6 +154,37 @@ impl HumApp {
         }
     }
 
+    /// Opens the BOING SYNTH editor (shown for Boing sounds).
+    fn synth_edit_button(&mut self, p: &egui::Painter, r: Rect) {
+        let tap = self.touches.button(Id::unique("synth-edit"), r);
+        widgets::surface(
+            p,
+            r,
+            18.0,
+            widgets::pressed(theme::SURFACE_3, tap.down),
+            theme::AMBER,
+        );
+        theme::text(
+            p,
+            pos2(r.center().x, r.center().y - 1.0),
+            Align2::CENTER_BOTTOM,
+            "SYNTH",
+            inter(10.0, 700).tracked(0.06),
+            theme::AMBER,
+        );
+        theme::text(
+            p,
+            pos2(r.center().x, r.center().y + 1.0),
+            Align2::CENTER_TOP,
+            "Edit",
+            inter(14.0, 600),
+            theme::TEXT,
+        );
+        if tap.clicked {
+            self.boing_open = true;
+        }
+    }
+
     fn settings_button(&mut self, p: &egui::Painter, settings: Rect) {
         let p = p.clone();
         let tap = self.touches.button(Id::unique("settings"), settings);
@@ -175,11 +211,17 @@ impl HumApp {
         let picker = Rect::from_min_size(rect.min, vec2(picker_w, row_h));
         self.sound_picker(&p, picker);
         self.settings_button(&p, settings);
+        let mut scale_right = settings.left() - 10.0;
+        if self.boing_slot().is_some() {
+            let edit = Rect::from_min_size(pos2(scale_right - 64.0, rect.top()), vec2(64.0, row_h));
+            scale_right = edit.left() - 8.0;
+            self.synth_edit_button(&p, edit);
+        }
         self.scale_row(
             &p,
             Rect::from_min_max(
                 pos2(picker.right() + 10.0, rect.top() + 2.0),
-                pos2(settings.left() - 10.0, rect.top() + 46.0),
+                pos2(scale_right, rect.top() + 46.0),
             ),
         );
         let y = rect.top() + row_h + 10.0;
