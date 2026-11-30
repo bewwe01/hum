@@ -2,6 +2,7 @@
 
 A synth and instrument playground for complete beginners. Open it, pick a
 sound, play. Notes can be locked to a scale, so nothing sounds wrong.
+Runs on Android (an APK for arm64 phones) and Windows (`Hum.exe`).
 
 - **218 sounds:** pianos, keys, guitars, basses, strings, brass and wind,
   choirs, world instruments and 13 drum kits from the bundled GeneralUser
@@ -70,24 +71,61 @@ docs/RELEASING.md   signing setup, tagging, installing
 The toolchain is pinned in `rust-toolchain.toml` (Rust 1.97.0). `rustup`
 picks it up automatically.
 
-### Desktop (for UI work)
+### Windows
+
+Download `hum-<version>-windows-x64.zip` from the
+[latest release](https://github.com/bewwe01/hum/releases/latest), unzip it
+and run `Hum.exe` (keep `GeneralUser-GS.sf2` next to it: without it only the
+synth sounds play). Hum is not code-signed, so SmartScreen may warn the first
+time: **More info → Run anyway**. Settings, loops and presets live in
+`%APPDATA%\hum`; exported loops go to `Downloads\Hum`.
+
+A window at least 1000 points wide gets the desktop layout: a sidebar
+instead of the tab bar, a big pad with the knobs beside it, all four drum
+rows at once and every BOING SYNTH section at once. Narrower windows use
+the phone layouts.
+
+| Keys | Does |
+|---|---|
+| `Z S X D C V G B H N J M` | one octave (Z = C, S = C#, …) |
+| `Q 2 W 3 E R 5 T 6 Y 7 U I` | the next octave |
+| Page Up / Page Down | octave up / down |
+| F1 … F7 | Play, Sounds, Loop, Beats, Piano roll, Synth, Haze |
+| Space | Loop (capture what you just played) |
+| Ctrl+Z / Ctrl+Y | undo / redo (loop layers, or the piano roll when it is open) |
+| Ctrl+F | search sounds |
+| Ctrl+S | save the current Boing sound as a new synth preset |
+| hold 1 / hold 4 | Stutter / Tape stop |
+| Esc | back |
+| mouse wheel | turns knobs (double-click resets); scrolls lists; Ctrl+wheel zooms the piano roll |
+
+In Scale, Chords and Drums mode only the letter keys play (one scale key,
+chord or pad each). Stutter and Tape stop sit on 1 and 4 because 2 and 3
+are sharps. Typing in a text field never plays notes.
+
+**MIDI keyboards** (USB) are found automatically, every two seconds: notes
+play the current sound with their velocity and the looper records them.
+Pick the device in Settings → MIDI keyboard.
+
+### Desktop development
 
 ```sh
 # Linux needs the ALSA headers once: sudo apt install libasound2-dev pkg-config
 cargo run -p hum-app
 ```
 
-This opens a 390x844 window (the design's reference size) where the mouse
-acts as one finger. Settings are stored in `~/.config/hum/hum-state.json`; set
-`HUM_DATA_DIR` to use another directory. With no audio device, the engine runs
-silently so the beat and loop clocks still move. Escape works like the Android
-back button.
+This opens a 1440x900 window (then the size you left it at) where the mouse
+acts as one finger. Settings are stored in `~/.config/hum/hum-state.json`
+(`%APPDATA%\hum` on Windows); set `HUM_DATA_DIR` to use another directory.
+With no audio device, the engine runs silently so the beat and loop clocks
+still move. Escape works like the Android back button.
 
 To screenshot every screen without clicking around:
 
 ```sh
-HUM_SHOTS=shots/ cargo run -p hum-app     # writes shots/*.ppm and exits
-HUM_LANDSCAPE=1 cargo run -p hum-app      # an 844x390 (landscape) window
+HUM_SHOTS=shots/ cargo run -p hum-app                  # phone, 390x844; writes shots/*.ppm and exits
+HUM_SHOTS=shots/ HUM_LANDSCAPE=1 cargo run -p hum-app  # phone landscape, 844x390
+HUM_SHOTS=shots/ HUM_SIZE=1440x900 cargo run -p hum-app # desktop layout
 ```
 
 ### Android APK
@@ -177,8 +215,9 @@ ears.
 
 **Actions → Release → Run workflow**, then type a version or leave it empty
 to bump the patch number. The workflow builds, zipaligns, signs and verifies
-the APK, checks it has no permissions, creates the tag and publishes
-`hum-<tag>-arm64-v8a.apk` with a `.sha256`. Without signing secrets it signs
+the APK, checks it has no permissions, builds `Hum.exe` on Windows, creates
+the tag and publishes `hum-<tag>-arm64-v8a.apk` and
+`hum-<tag>-windows-x64.zip`, each with a `.sha256`. Without signing secrets it signs
 with a temporary key, so you uninstall before each update. With your own
 keystore (see **[docs/RELEASING.md](docs/RELEASING.md)**) updates install in
 place. Pushing a `vX.Y.Z` tag yourself works too.
@@ -187,7 +226,8 @@ place. Pushing a `vX.Y.Z` tag yourself works too.
 
 - `.github/workflows/ci.yml`: on pushes to `main`, pull requests and manual
   runs. Runs fmt, clippy, the tests and a debug arm64 APK build, which is
-  uploaded as the `hum-debug-arm64-v8a` artifact.
+  uploaded as the `hum-debug-arm64-v8a` artifact, and on Windows clippy,
+  the tests and a release `Hum.exe`, uploaded as `hum-windows-x64`.
 - `.github/workflows/release.yml`: started from the Actions tab (it
   creates the tag) or by pushing a `v*.*.*` tag.
 - Third-party actions are pinned to commit SHAs, the default permission is
@@ -231,6 +271,13 @@ another moves the pad. The app repaints only while something moves or is
 being touched.
 
 ## Decisions and deviations
+
+- **Windows uses the same code as Android.** One egui UI, laid out for a
+  sidebar when the window is wide; cpal uses WASAPI there. MIDI input uses
+  `midir` (WinMM on Windows, ALSA on Linux) and is not built for Android.
+  The window and taskbar icon is drawn in code; `Hum.exe` itself carries no
+  embedded icon resource (that needs a resource compiler step), and it is
+  not code-signed.
 
 - **cpal talks to AAudio directly, not Oboe.** cpal 0.18 replaced its Oboe
   backend with direct AAudio, which is what Oboe uses on Android 8.1+ anyway.

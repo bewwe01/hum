@@ -134,6 +134,10 @@ pub struct Saved {
     /// BOING SYNTH slots: factory presets (possibly edited) and the user's
     /// own presets; `None` is an empty user slot.
     pub boing: Vec<Option<BoingPreset>>,
+    /// Desktop: the window's size, and the MIDI keyboard to listen to
+    /// ("" = the first one found).
+    pub window: Option<[f32; 2]>,
+    pub midi_port: String,
 }
 
 /// A BOING SYNTH preset: its name and the values that differ from its
@@ -312,6 +316,8 @@ impl Default for Saved {
             half_time: false,
             swing: 0.0,
             boing: default_boing(),
+            window: None,
+            midi_port: String::new(),
         }
     }
 }

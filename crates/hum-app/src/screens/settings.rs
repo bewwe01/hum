@@ -313,9 +313,73 @@ impl HumApp {
             }
         }
         y = card.bottom() + GAP;
+
+        // MIDI (desktop builds)
+        let midi = self.midi.status();
+        if midi.available {
+            y = section_label(&clip, x, y, "MIDI KEYBOARD");
+            let helper = if midi.ports.is_empty() {
+                "No MIDI keyboard found. Plug one in: Hum looks for new ones every two seconds."
+            } else {
+                "Notes play the current sound, and the looper records them. Choose the keyboard to listen to."
+            };
+            let helper_h = measure(&clip, helper, w - 2.0 * CARD_PAD);
+            let rows = midi.ports.len().min(6);
+            let card_h = CARD_PAD + helper_h + 8.0 + rows as f32 * 48.0 + CARD_PAD;
+            let card = Rect::from_min_size(pos2(x, y), vec2(w, card_h));
+            widgets::surface(&clip, card, 22.0, theme::SURFACE, theme::LINE);
+            widgets::wrapped(
+                &clip,
+                pos2(card.left() + CARD_PAD, card.top() + CARD_PAD),
+                w - 2.0 * CARD_PAD,
+                helper,
+                inter(12.0, 400),
+                theme::MUTED,
+            );
+            let mut cy = card.top() + CARD_PAD + helper_h + 8.0;
+            for (i, name) in midi.ports.iter().take(rows).enumerate() {
+                let row = Rect::from_min_size(
+                    pos2(card.left() + CARD_PAD, cy),
+                    vec2(w - 2.0 * CARD_PAD, 44.0),
+                );
+                let on = midi.connected.as_ref() == Some(name);
+                let tap = self
+                    .touches
+                    .button(Id::unique(("midi-port", i)), row.intersect(view));
+                clip.rect_filled(
+                    row,
+                    14.0,
+                    if on {
+                        theme::SURFACE_3
+                    } else {
+                        widgets::pressed(theme::SURFACE_2, tap.down)
+                    },
+                );
+                let c = pos2(row.left() + 20.0, row.center().y);
+                clip.circle_stroke(c, 8.0, Stroke::new(2.0, theme::LINE));
+                if on {
+                    clip.circle_filled(c, 5.0, theme::AMBER);
+                }
+                let label = theme::fit(&clip, name, inter(14.0, 500), row.width() - 48.0);
+                theme::text(
+                    &clip,
+                    pos2(row.left() + 40.0, row.center().y),
+                    Align2::LEFT_CENTER,
+                    &label,
+                    inter(14.0, 500),
+                    theme::TEXT,
+                );
+                if tap.clicked && !on {
+                    self.st.midi_port = name.clone();
+                    self.midi.choose(name);
+                }
+                cy += 48.0;
+            }
+            y = card.bottom() + GAP;
+        }
         // ABOUT
         y = section_label(&clip, x, y, "ABOUT");
-        let promise = "No permissions, no network, no tracking. Everything stays on your phone.";
+        let promise = "No permissions, no network, no tracking. Everything stays on your device.";
         let promise_w = w - 2.0 * CARD_PAD - 24.0 - 12.0;
         let promise_h = measure(&clip, promise, promise_w).max(24.0);
         let card_h = 48.0 + 1.0 + 48.0 + 1.0 + 14.0 + promise_h + 16.0;

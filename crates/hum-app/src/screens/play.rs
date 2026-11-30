@@ -14,6 +14,10 @@ const DOUBLE_TAP_SECONDS: f64 = 0.35;
 
 impl HumApp {
     pub(crate) fn play_screen(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        if self.desktop {
+            self.play_desktop(ui, rect);
+            return;
+        }
         if self.landscape {
             self.play_landscape(ui, rect);
             return;
@@ -198,6 +202,158 @@ impl HumApp {
         icons::sliders(&p, settings.center(), 24.0, theme::TEXT);
         if tap.clicked {
             self.settings_open = true;
+        }
+    }
+
+    /// Desktop: header row, a big pad with a control panel beside it, and
+    /// a wide keyboard along the bottom.
+    fn play_desktop(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        let gap = 16.0;
+
+        // ---- header: sound, synth editor, key / scale / lock -------------------
+        let picker = Rect::from_min_size(rect.min, vec2(380.0, 56.0));
+        self.sound_picker(&p, picker);
+        let mut left = picker.right() + 12.0;
+        if self.boing_slot().is_some() {
+            let edit = Rect::from_min_size(pos2(left, rect.top()), vec2(64.0, 56.0));
+            self.synth_edit_button(&p, edit);
+            left = edit.right() + 12.0;
+        }
+        let scale_w = (rect.right() - left).min(520.0);
+        self.scale_row(
+            &p,
+            Rect::from_min_size(
+                pos2(rect.right() - scale_w, rect.top() + 6.0),
+                vec2(scale_w, 44.0),
+            ),
+        );
+
+        // ---- keyboard along the bottom --------------------------------------------
+        let keys_h = (rect.height() * 0.3).clamp(170.0, 260.0);
+        let keys = Rect::from_min_max(pos2(rect.left(), rect.bottom() - keys_h), rect.max);
+        let row_y = keys.top() - 10.0 - 44.0;
+        let drums = self.st.play_mode == crate::keyboard::PlayMode::Drums;
+        let stepper_left = if drums {
+            rect.right()
+        } else {
+            self.octave_stepper(&p, rect.right(), row_y + 22.0).left()
+        };
+        let switch = Rect::from_min_size(pos2(rect.left(), row_y + 2.0), vec2(460.0, 40.0));
+        self.mode_switch(&p, switch);
+        let hint = if drums {
+            "Computer keys: Z X C V B N M Q"
+        } else if self.st.play_mode == crate::keyboard::PlayMode::Piano {
+            "Computer keys: Z–M and Q–I  ·  Page Up / Down: octave"
+        } else {
+            "Computer keys: Z–M and Q–U  ·  Page Up / Down: octave"
+        };
+        let hint = theme::fit(
+            &p,
+            hint,
+            inter(12.0, 400),
+            stepper_left - 16.0 - switch.right() - 16.0,
+        );
+        theme::text(
+            &p,
+            pos2(stepper_left - 16.0, row_y + 22.0),
+            Align2::RIGHT_CENTER,
+            &hint,
+            inter(12.0, 400),
+            theme::MUTED,
+        );
+        self.keyboard(&p, keys, true);
+
+        // ---- pad and the panel beside it ------------------------------------------
+        let mid = Rect::from_min_max(
+            pos2(rect.left(), rect.top() + 56.0 + gap),
+            pos2(rect.right(), row_y - gap),
+        );
+        let panel = Rect::from_min_max(pos2(mid.right() - 340.0, mid.top()), mid.max);
+        self.xy_pad(
+            &p,
+            Rect::from_min_max(mid.min, pos2(panel.left() - gap, mid.bottom())),
+        );
+        let mut y = panel.top();
+        let card_h = 86.0 + 24.0;
+        let knobs = Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), card_h));
+        widgets::surface(&p, knobs, 22.0, theme::SURFACE, theme::LINE);
+        self.knob_row(&p, knobs.shrink2(vec2(10.0, 12.0)));
+        y += card_h + 12.0;
+        self.fx_buttons(
+            &p,
+            Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), 48.0)),
+        );
+        y += 48.0 + 12.0;
+
+        // Tempo and metronome.
+        let tempo = Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), 112.0));
+        widgets::surface(&p, tempo, 22.0, theme::SURFACE, theme::LINE);
+        let r1 = tempo.top() + 30.0;
+        theme::text(
+            &p,
+            pos2(tempo.left() + 16.0, r1),
+            Align2::LEFT_CENTER,
+            "Tempo",
+            inter(14.0, 600),
+            theme::TEXT,
+        );
+        self.bpm_pill(&p, tempo.right() - 8.0, r1);
+        let r2 = tempo.bottom() - 30.0;
+        theme::text(
+            &p,
+            pos2(tempo.left() + 16.0, r2),
+            Align2::LEFT_CENTER,
+            "Metronome",
+            inter(14.0, 600),
+            theme::TEXT,
+        );
+        let switch =
+            Rect::from_center_size(pos2(tempo.right() - 16.0 - 26.0, r2), vec2(60.0, 44.0));
+        let tap = self.touches.button(Id::unique("desk-metronome"), switch);
+        if tap.clicked {
+            self.st.metronome = !self.st.metronome;
+            self.send(Cmd::Metronome(self.st.metronome));
+        }
+        widgets::switch(&p, switch, self.st.metronome);
+        y = tempo.bottom() + 12.0;
+
+        // MIDI keyboard status.
+        let midi = Rect::from_min_max(pos2(panel.left(), y), panel.max);
+        if midi.height() >= 72.0 {
+            widgets::surface(&p, midi, 22.0, theme::SURFACE, theme::LINE);
+            let status = self.midi.status();
+            let (line, color) = match &status.connected {
+                Some(name) => (name.clone(), theme::TEXT),
+                None => ("None connected".to_owned(), theme::MUTED),
+            };
+            let dot = pos2(midi.left() + 20.0, midi.top() + 26.0);
+            p.circle_filled(
+                dot,
+                5.0,
+                if status.connected.is_some() {
+                    theme::AMBER
+                } else {
+                    theme::alpha(theme::MUTED, 0.5)
+                },
+            );
+            theme::text(
+                &p,
+                pos2(dot.x + 14.0, dot.y),
+                Align2::LEFT_CENTER,
+                "MIDI keyboard",
+                inter(14.0, 600),
+                theme::TEXT,
+            );
+            let line = theme::fit(&p, &line, inter(13.0, 400), midi.width() - 32.0);
+            theme::text(
+                &p,
+                pos2(midi.left() + 16.0, dot.y + 22.0),
+                Align2::LEFT_CENTER,
+                &line,
+                inter(13.0, 400),
+                color,
+            );
         }
     }
 
@@ -508,6 +664,7 @@ impl HumApp {
                 2 => &mut self.st.reverb,
                 _ => &mut self.st.volume,
             };
+            delta += self.touches.wheel(col) * 0.04;
             if delta != 0.0 {
                 *value = (*value + delta).clamp(0.0, 1.0);
             }

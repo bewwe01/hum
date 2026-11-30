@@ -53,6 +53,10 @@ pub struct Touches {
     list: Vec<Touch>,
     last_touch_event: f64,
     blocked: bool,
+    /// Mouse wheel this frame, in notches (up is positive), and where the
+    /// pointer is.
+    wheel: f32,
+    hover: Option<Pos2>,
 }
 
 impl Touches {
@@ -64,7 +68,9 @@ impl Touches {
             t.prev = t.pos;
         }
         self.blocked = false;
-        let (events, now) = ctx.input(|i| (i.events.clone(), i.time));
+        let (events, now, hover) = ctx.input(|i| (i.events.clone(), i.time, i.pointer.hover_pos()));
+        self.hover = hover;
+        self.wheel = 0.0;
         for event in &events {
             match *event {
                 Event::Touch { id, phase, pos, .. } => {
@@ -94,6 +100,18 @@ impl Touches {
                     }
                 }
                 Event::PointerMoved(pos) => self.moved(MOUSE_ID, pos),
+                Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    ..
+                } if !modifiers.command => {
+                    self.wheel += match unit {
+                        egui::MouseWheelUnit::Point => delta.y / 50.0,
+                        egui::MouseWheelUnit::Line => delta.y,
+                        egui::MouseWheelUnit::Page => delta.y * 10.0,
+                    };
+                }
                 Event::PointerGone | Event::WindowFocused(false) => self.end(MOUSE_ID, None, true),
                 _ => {}
             }
@@ -173,6 +191,14 @@ impl Touches {
     /// scrolling list whose rows hold buttons).
     pub fn started_in(&self, rect: Rect) -> impl Iterator<Item = &Touch> + '_ {
         self.list.iter().filter(move |t| rect.contains(t.start))
+    }
+
+    /// Mouse wheel notches over `rect` this frame (turns knobs on desktop).
+    pub fn wheel(&self, rect: Rect) -> f32 {
+        match self.hover {
+            Some(pos) if !self.blocked && rect.contains(pos) => self.wheel,
+            _ => 0.0,
+        }
     }
 
     /// Treat `rect` as a push button.

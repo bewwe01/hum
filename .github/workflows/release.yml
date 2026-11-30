@@ -1,6 +1,7 @@
 name: Release
 
-# Builds a signed arm64 APK and publishes it as a GitHub Release.
+# Builds a signed arm64 APK and a Windows zip (Hum.exe) and publishes both
+# as a GitHub Release.
 #
 # Two ways to start it:
 #   1. Actions tab -> Release -> "Run workflow". Enter a version such as
@@ -47,41 +48,18 @@ env:
   CARGO_NDK_VERSION: "4.1.2"
 
 jobs:
-  release:
-    name: Build, sign and publish
+  version:
+    name: Work out the version
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: write
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      name: ${{ steps.version.outputs.name }}
+      code: ${{ steps.version.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # tags are needed to work out the next version
-
-      - name: Choose the signing key
-        id: signing
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          missing=""
-          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            [ -n "${!name}" ] || missing="$missing $name"
-          done
-          if [ -z "$missing" ]; then
-            echo "mode=keystore" >> "$GITHUB_OUTPUT"
-            echo "Signing with the keystore from the repository secrets."
-          elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            for name in $missing; do
-              echo "::error::Repository secret $name is not set. Tag pushes need all four signing secrets (docs/RELEASING.md), or start the release from the Actions tab to use a temporary key."
-            done
-            exit 1
-          else
-            echo "mode=temporary" >> "$GITHUB_OUTPUT"
-            echo "::warning::No signing secrets set: signing with a temporary key. This APK will not install over a previous Hum build; uninstall that first."
-          fi
 
       - name: Work out the version
         id: version
@@ -126,6 +104,72 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Building $tag (versionName ${tag#v}, versionCode $code)"
 
+
+  windows:
+    name: Windows zip
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install && rustc --version
+
+      - name: Build Hum.exe (release)
+        env:
+          HUM_VERSION: ${{ needs.version.outputs.name }}
+        run: cargo build --release --package hum-app --bin hum-app --locked
+
+      - name: Package the zip
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Tag "${{ needs.version.outputs.tag }}"
+
+      - name: Upload the zip as a workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hum-${{ needs.version.outputs.tag }}-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Build, sign and publish
+    needs: [version, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Choose the signing key
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -z "$missing" ]; then
+            echo "mode=keystore" >> "$GITHUB_OUTPUT"
+            echo "Signing with the keystore from the repository secrets."
+          elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            for name in $missing; do
+              echo "::error::Repository secret $name is not set. Tag pushes need all four signing secrets (docs/RELEASING.md), or start the release from the Actions tab to use a temporary key."
+            done
+            exit 1
+          else
+            echo "mode=temporary" >> "$GITHUB_OUTPUT"
+            echo "::warning::No signing secrets set: signing with a temporary key. This APK will not install over a previous Hum build; uninstall that first."
+          fi
+
       - name: Select JDK 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
 
@@ -146,7 +190,7 @@ jobs:
 
       - name: Build the Rust library (arm64-v8a, release)
         env:
-          HUM_VERSION: ${{ steps.version.outputs.name }}
+          HUM_VERSION: ${{ needs.version.outputs.name }}
         run: |
           # Android-only code is not covered by the host clippy job.
           export RUSTFLAGS="-D warnings"
@@ -158,8 +202,8 @@ jobs:
         working-directory: android
         run: |
           ./gradlew --no-daemon assembleRelease \
-            -PhumVersionName="${{ steps.version.outputs.name }}" \
-            -PhumVersionCode="${{ steps.version.outputs.code }}"
+            -PhumVersionName="${{ needs.version.outputs.name }}" \
+            -PhumVersionCode="${{ needs.version.outputs.code }}"
 
       - name: Decode the signing keystore
         if: steps.signing.outputs.mode == 'keystore'
@@ -186,7 +230,7 @@ jobs:
           SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           SECRET_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           MODE: ${{ steps.signing.outputs.mode }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
           if [ "$MODE" = "keystore" ]; then
@@ -215,21 +259,27 @@ jobs:
           cat dist/*.sha256
 
       - name: Check the APK (no permissions, arm64 only)
-        run: ./scripts/check-apk.sh "dist/hum-${{ steps.version.outputs.tag }}-arm64-v8a.apk"
+        run: ./scripts/check-apk.sh "dist/hum-${{ needs.version.outputs.tag }}-arm64-v8a.apk"
 
       - name: Upload the APK as a workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hum-${{ steps.version.outputs.tag }}-arm64-v8a
+          name: hum-${{ needs.version.outputs.tag }}-arm64-v8a
           path: dist/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Fetch the Windows zip
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hum-${{ needs.version.outputs.tag }}-windows-x64
+          path: dist/
 
       - name: Publish the GitHub release
         if: github.event_name == 'push' || !inputs.dry_run
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.version.outputs.tag }}
           MODE: ${{ steps.signing.outputs.mode }}
         run: |
           if [ "$MODE" = "temporary" ]; then
@@ -237,6 +287,9 @@ jobs:
           else
             notes="Install with \`adb install -r hum-$TAG-arm64-v8a.apk\` or open the APK on the phone. Updates install over the previous version."
           fi
+          windows="**Windows:** unzip \`hum-$TAG-windows-x64.zip\` and run \`Hum.exe\`. It is not code-signed, so SmartScreen may warn the first time: click *More info*, then *Run anyway*."
+          notes="$(printf '%s\n\n%s' "$notes" "$windows")"
+
           tag_flag=""
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             tag_flag="--verify-tag"
@@ -250,7 +303,9 @@ jobs:
             --generate-notes \
             $tag_flag \
             "dist/hum-$TAG-arm64-v8a.apk" \
-            "dist/hum-$TAG-arm64-v8a.apk.sha256"
+            "dist/hum-$TAG-arm64-v8a.apk.sha256" \
+            "dist/hum-$TAG-windows-x64.zip" \
+            "dist/hum-$TAG-windows-x64.zip.sha256"
           echo "Published: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
 
       - name: Delete the keystore

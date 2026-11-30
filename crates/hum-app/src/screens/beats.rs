@@ -27,6 +27,106 @@ impl HumApp {
         });
     }
 
+    /// Tap on a step: toggle it (or its triplet roll in roll mode).
+    fn toggle_step(&mut self, drum: usize, s: usize) {
+        let bit = 1u16 << s;
+        let (pattern, rolls) = (self.st.patterns[drum], self.st.rolls[drum]);
+        if self.roll_mode {
+            self.set_rolls(drum, rolls ^ bit);
+            if rolls & bit == 0 && pattern & bit == 0 {
+                self.set_pattern(drum, pattern | bit);
+            }
+        } else {
+            self.set_pattern(drum, pattern ^ bit);
+            if pattern & bit != 0 && rolls & bit != 0 {
+                self.set_rolls(drum, rolls & !bit);
+            }
+        }
+        self.haptic();
+    }
+
+    /// Desktop: all four drums as rows of 16 steps. Tapping a drum's name
+    /// picks it for Clear and Surprise me.
+    fn drum_rows(&mut self, p: &egui::Painter, grid: Rect, step: Option<usize>) {
+        let gap = 8.0;
+        let name_w = 120.0;
+        let row_h = ((grid.height() - gap * 3.0) / 4.0).min(150.0);
+        let cell_w = (grid.width() - name_w - gap - 15.0 * 6.0 - 3.0 * 10.0) / 16.0;
+        for (drum, drum_name) in DRUM_NAMES.iter().enumerate() {
+            let top = grid.top() + drum as f32 * (row_h + gap);
+            let name = Rect::from_min_size(pos2(grid.left(), top), vec2(name_w, row_h));
+            let tap = self.touches.button(Id::unique(("drum-row", drum)), name);
+            if tap.pressed {
+                self.drum = drum;
+            }
+            let picked = self.drum == drum;
+            if picked {
+                widgets::surface(p, name, 16.0, theme::VIOLET, theme::VIOLET_LIGHT);
+            } else {
+                widgets::surface(
+                    p,
+                    name,
+                    16.0,
+                    widgets::pressed(theme::SURFACE, tap.down),
+                    theme::LINE,
+                );
+            }
+            theme::text(
+                p,
+                name.center(),
+                Align2::CENTER_CENTER,
+                drum_name,
+                inter(15.0, 600),
+                if picked {
+                    theme::ON_VIOLET
+                } else {
+                    theme::TEXT
+                },
+            );
+            let mut x = name.right() + gap;
+            for s in 0..16usize {
+                if s > 0 {
+                    // A wider gap every four steps marks the beats.
+                    x += if s % 4 == 0 { 16.0 } else { 6.0 };
+                }
+                let r = Rect::from_min_size(pos2(x, top), vec2(cell_w, row_h));
+                x += cell_w;
+                let tap = self.touches.button(Id::unique(("step-row", drum, s)), r);
+                if tap.pressed {
+                    self.toggle_step(drum, s);
+                }
+                let on = self.st.patterns[drum] >> s & 1 == 1;
+                if on {
+                    widgets::surface(p, r, 12.0, theme::VIOLET, theme::VIOLET_LIGHT);
+                } else {
+                    widgets::surface(
+                        p,
+                        r,
+                        12.0,
+                        widgets::pressed(theme::SURFACE_2, tap.down),
+                        theme::LINE,
+                    );
+                }
+                if on && self.st.rolls[drum] >> s & 1 == 1 {
+                    for k in 0..3 {
+                        p.circle_filled(
+                            pos2(r.center().x + (k as f32 - 1.0) * 8.0, r.bottom() - 12.0),
+                            2.8,
+                            theme::ON_VIOLET,
+                        );
+                    }
+                }
+                if step == Some(s) {
+                    let c = r.right_top() + vec2(-12.0, 12.0);
+                    if on {
+                        p.circle_filled(c, 7.0, theme::ON_VIOLET);
+                    }
+                    p.circle_filled(c, 5.0, theme::AMBER);
+                }
+            }
+        }
+    }
+
     fn apply_style(&mut self, style: &hum_engine::transport::BeatStyle) {
         for drum in 0..4 {
             self.set_pattern(drum, style.patterns[drum]);
@@ -274,10 +374,11 @@ impl HumApp {
             y += card_h + GAP;
         }
 
-        // ---- drum chips ----------------------------------------------------
+        // ---- drum chips (a desktop shows every drum's row instead) -------------
         let gap = 8.0;
         let chip_w = (rect.width() - gap * 3.0) / 4.0;
-        for (drum, name) in DRUM_NAMES.iter().enumerate() {
+        let chips = if self.desktop { 0 } else { DRUM_NAMES.len() };
+        for (drum, name) in DRUM_NAMES.iter().enumerate().take(chips) {
             let r = Rect::from_min_size(
                 pos2(rect.left() + drum as f32 * (chip_w + gap), y),
                 vec2(chip_w, 44.0),
@@ -314,7 +415,9 @@ impl HumApp {
                 );
             }
         }
-        y += 44.0 + GAP;
+        if !self.desktop {
+            y += 44.0 + GAP;
+        }
 
         // ---- kit, half-time, rolls, styles -------------------------------------
         self.beat_options(
@@ -396,6 +499,10 @@ impl HumApp {
             pos2(rect.left(), y),
             pos2(rect.right(), transport.top() - GAP),
         );
+        if self.desktop {
+            self.drum_rows(&p, grid, step);
+            return;
+        }
         let (cols, rows) = if self.landscape { (8, 2) } else { (4, 4) };
         let pad_w = (grid.width() - gap * (cols as f32 - 1.0)) / cols as f32;
         let pad_h = ((grid.height() - gap * (rows as f32 - 1.0)) / rows as f32).max(24.0);
@@ -410,20 +517,7 @@ impl HumApp {
             let tap = self.touches.button(Id::unique(("step", s)), r);
             if tap.pressed {
                 // Toggle on touch-down so tapping feels immediate.
-                let bit = 1u16 << s;
-                let (pattern, rolls) = (self.st.patterns[self.drum], self.st.rolls[self.drum]);
-                if self.roll_mode {
-                    self.set_rolls(self.drum, rolls ^ bit);
-                    if rolls & bit == 0 && pattern & bit == 0 {
-                        self.set_pattern(self.drum, pattern | bit);
-                    }
-                } else {
-                    self.set_pattern(self.drum, pattern ^ bit);
-                    if pattern & bit != 0 && rolls & bit != 0 {
-                        self.set_rolls(self.drum, rolls & !bit);
-                    }
-                }
-                self.haptic();
+                self.toggle_step(self.drum, s);
             }
             let on = self.st.patterns[self.drum] >> s & 1 == 1;
             let number = format!("{}", s + 1);

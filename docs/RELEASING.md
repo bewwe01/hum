@@ -108,9 +108,14 @@ The workflow then:
    `apksigner sign` and `apksigner verify`,
 4. checks that the APK declares **zero permissions** (`aapt2 dump
    permissions`) and contains only `lib/arm64-v8a/libhum_app.so`,
-5. creates a GitHub Release with generated notes and attaches:
+5. builds `Hum.exe` on a Windows runner (`scripts/package-windows.ps1`
+   zips it with the SoundFont, its licence and a read-me; it is not
+   code-signed),
+6. creates a GitHub Release with generated notes and attaches:
    - `hum-v0.1.0-arm64-v8a.apk`
    - `hum-v0.1.0-arm64-v8a.apk.sha256`
+   - `hum-v0.1.0-windows-x64.zip`
+   - `hum-v0.1.0-windows-x64.zip.sha256`
 
 Every new tag must be higher than the last one, because Android refuses
 to install a lower `versionCode` over a higher one.

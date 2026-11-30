@@ -308,8 +308,8 @@ impl HumApp {
             let lit = match i {
                 0 => !self.st.haze.is_off(),
                 1 => self.drag_on,
-                2 => self.stutter_held,
-                _ => self.tape_held,
+                2 => self.stutter_held || self.key_stutter,
+                _ => self.tape_held || self.key_tape,
             };
             match i {
                 0 if tap.clicked => self.haze_open = true,
@@ -325,7 +325,9 @@ impl HumApp {
                         self.haptic();
                     } else if self.stutter_held && !tap.down {
                         self.stutter_held = false;
-                        self.send(Cmd::Stutter(0));
+                        if !self.key_stutter {
+                            self.send(Cmd::Stutter(0));
+                        }
                     }
                 }
                 3 => {
@@ -335,7 +337,9 @@ impl HumApp {
                         self.haptic();
                     } else if self.tape_held && !tap.down {
                         self.tape_held = false;
-                        self.send(Cmd::TapeStop(false));
+                        if !self.key_tape {
+                            self.send(Cmd::TapeStop(false));
+                        }
                     }
                 }
                 _ => {}
@@ -360,11 +364,36 @@ impl HumApp {
     pub(crate) fn release_fx(&mut self) {
         if self.stutter_held {
             self.stutter_held = false;
-            self.send(Cmd::Stutter(0));
+            if !self.key_stutter {
+                self.send(Cmd::Stutter(0));
+            }
         }
         if self.tape_held {
             self.tape_held = false;
-            self.send(Cmd::TapeStop(false));
+            if !self.key_tape {
+                self.send(Cmd::TapeStop(false));
+            }
+        }
+    }
+
+    /// Hold 1 = Stutter, hold 4 = Tape stop (computer keyboard).
+    pub(crate) fn key_fx(&mut self, tape: bool, down: bool) {
+        let (key, touch) = if tape {
+            (&mut self.key_tape, self.tape_held)
+        } else {
+            (&mut self.key_stutter, self.stutter_held)
+        };
+        if *key == down {
+            return;
+        }
+        *key = down;
+        if touch {
+            return;
+        }
+        if tape {
+            self.send(Cmd::TapeStop(down));
+        } else {
+            self.send(Cmd::Stutter(if down { self.st.stutter } else { 0 }));
         }
     }
 }

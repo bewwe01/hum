@@ -255,6 +255,28 @@ impl HumApp {
         }
     }
 
+    /// Undo (or redo) the last piano roll edit. Returns false if there is
+    /// nothing to undo.
+    pub(crate) fn roll_history(&mut self, redo: bool) -> bool {
+        let Some(mut r) = self.roll.take() else {
+            return false;
+        };
+        let next = if redo { r.redo.pop() } else { r.undo.pop() };
+        let done = next.is_some();
+        if let Some(next) = next {
+            if let Some(cur) = self.st.looper.clone() {
+                if redo {
+                    r.undo.push(cur);
+                } else {
+                    r.redo.push(cur);
+                }
+            }
+            self.roll_restore(&mut r, next);
+        }
+        self.roll = Some(r);
+        done
+    }
+
     fn roll_rows(&self, r: &mut RollUi) {
         let scale = roll::scale_pitches(&self.st.keymap());
         r.rows = if r.drums {

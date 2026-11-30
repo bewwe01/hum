@@ -35,18 +35,28 @@ impl Platform {
         if let Some(dir) = std::env::var_os("HUM_DATA_DIR") {
             return Some(PathBuf::from(dir));
         }
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;
+        // Windows: %APPDATA%\hum. Elsewhere: $XDG_CONFIG_HOME/hum or ~/.config/hum.
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+        let xdg = || {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        };
+        let base = if cfg!(windows) {
+            appdata.or_else(xdg)
+        } else {
+            xdg().or(appdata)
+        }?;
         Some(base.join("hum"))
     }
 
     pub fn haptic_tick(&self) {}
 
-    /// Save an exported file to ~/Downloads/Hum. Returns where it went.
+    /// Save an exported file to Downloads\Hum (~/Downloads/Hum). Returns
+    /// where it went.
     pub fn save_download(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
-        let base = std::env::var_os("HOME")
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let base = std::env::var_os(home)
             .map(|h| PathBuf::from(h).join("Downloads"))
             .or_else(|| self.data_dir())
             .ok_or("no Downloads folder")?;
@@ -57,13 +67,19 @@ impl Platform {
         Ok(path.display().to_string())
     }
 
-    /// Parse the bundled SoundFont (from the repository's assets folder).
+    /// Parse the SoundFont: next to the program (the Windows zip ships it
+    /// there), or in the repository's assets folder for development builds.
     pub fn load_soundfont(&self) -> crate::audio::LoadedSoundFont {
-        let path = concat!(
+        const NAME: &str = "GeneralUser-GS.sf2";
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| d.join(NAME)));
+        let repo = PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../assets/soundfonts/GeneralUser-GS.sf2"
-        );
-        let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        ));
+        let path = beside.filter(|p| p.is_file()).unwrap_or(repo);
+        let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut reader = std::io::BufReader::new(file);
         rustysynth::SoundFont::new(&mut reader)
             .map(std::sync::Arc::new)

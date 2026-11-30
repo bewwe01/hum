@@ -208,7 +208,13 @@ impl HumApp {
         );
 
         // ---- layout ---------------------------------------------------------
-        let keys_h = if wide { 92.0 } else { 120.0 };
+        let keys_h = if self.desktop {
+            110.0
+        } else if wide {
+            92.0
+        } else {
+            120.0
+        };
         let keys = Rect::from_min_max(pos2(rect.left(), rect.bottom() - keys_h), rect.max);
         let (chips, graph, body);
         if wide {
@@ -236,9 +242,44 @@ impl HumApp {
                 pos2(rect.right(), keys.top() - 10.0),
             );
         }
-        self.boing_graph(&p, graph, &v);
-        self.boing_chips(&p, chips);
-        self.boing_section(&p, body, slot, &v);
+        if self.desktop {
+            // Every section at once: OSC | FM | PITCH, FILTER | AMP | TRANS,
+            // FX | envelopes.
+            let mid = Rect::from_min_max(
+                pos2(rect.left(), header.bottom() + 12.0),
+                pos2(rect.right(), keys.top() - 12.0),
+            );
+            let gap = 12.0;
+            let cw = (mid.width() - 3.0 * gap) / 4.0;
+            // The first two rows hold two rows of knobs; effects need one.
+            let big = ((mid.height() - 2.0 * gap) * 0.37).min(250.0);
+            let heights = [big, big, mid.height() - 2.0 * gap - 2.0 * big];
+            let cell = |col: usize, row: usize, span: usize| {
+                let top = mid.top() + heights[..row].iter().sum::<f32>() + row as f32 * gap;
+                Rect::from_min_size(
+                    pos2(mid.left() + col as f32 * (cw + gap), top),
+                    vec2(cw * span as f32 + gap * (span - 1) as f32, heights[row]),
+                )
+            };
+            let layout = [
+                (0, cell(0, 0, 1)),
+                (1, cell(1, 0, 1)),
+                (2, cell(2, 0, 2)),
+                (3, cell(0, 1, 2)),
+                (4, cell(2, 1, 1)),
+                (5, cell(3, 1, 1)),
+                (6, cell(0, 2, 2)),
+            ];
+            for (section, r) in layout {
+                widgets::surface(&p, r, 20.0, theme::SURFACE, theme::LINE);
+                self.boing_section(&p, r.shrink(12.0), slot, &v, section);
+            }
+            self.boing_graph(&p, cell(2, 2, 2), &v);
+        } else {
+            self.boing_graph(&p, graph, &v);
+            self.boing_chips(&p, chips);
+            self.boing_section(&p, body, slot, &v, self.boing_section);
+        }
         self.keyboard_mode(&p, keys, false, PlayMode::Piano);
     }
 
@@ -368,13 +409,20 @@ impl HumApp {
         );
     }
 
-    fn boing_section(&mut self, p: &Painter, rect: Rect, slot: usize, v: &boing::Params) {
-        let section = self.boing_section as u8;
+    fn boing_section(
+        &mut self,
+        p: &Painter,
+        rect: Rect,
+        slot: usize,
+        v: &boing::Params,
+        index: usize,
+    ) {
+        let section = index as u8;
         theme::text(
             p,
             rect.left_top(),
             Align2::LEFT_TOP,
-            SECTIONS[self.boing_section],
+            SECTIONS[index],
             theme::SECTION,
             theme::MUTED,
         );
@@ -457,6 +505,7 @@ impl HumApp {
                 active = true;
             }
         }
+        delta += self.touches.wheel(cell) * 0.04;
         if delta != 0.0 {
             let n = norm(i, value) + delta;
             self.set_boing_param(slot, i, denorm(i, n));
@@ -508,6 +557,27 @@ impl HumApp {
 
     // ------------------------------------------------------------------
     // Presets sheet
+
+    /// Copy the slot's sound into the first free user slot and select it.
+    /// Returns false (with a message) when every user slot is taken.
+    pub(crate) fn save_boing_as_new(&mut self, current: usize) -> bool {
+        let free = (boing::FACTORY.len()..boing::SLOTS).find(|&s| self.st.boing[s].is_none());
+        let Some(slot) = free else {
+            self.show_toast("All 4 preset slots are full: delete one first");
+            return false;
+        };
+        let v = self.boing_params(current);
+        let mut preset = BoingPreset {
+            name: format!("My Boing {}", slot - boing::FACTORY.len() + 1),
+            ..BoingPreset::default()
+        };
+        preset.set_params(slot, &v);
+        self.st.boing[slot] = Some(preset);
+        self.send_boing_slot(slot);
+        self.refresh_boing_catalog();
+        self.select_boing_slot(slot);
+        true
+    }
 
     pub(crate) fn boing_presets_height(&self) -> f32 {
         let rows = if self.landscape { 2.0 } else { 4.0 };
@@ -624,24 +694,8 @@ impl HumApp {
             inter(14.0, 600),
             theme::ON_AMBER,
         );
-        if tap.clicked {
-            let free = (boing::FACTORY.len()..boing::SLOTS).find(|&s| self.st.boing[s].is_none());
-            match free {
-                Some(slot) => {
-                    let v = self.boing_params(current);
-                    let mut preset = BoingPreset {
-                        name: format!("My Boing {}", slot - boing::FACTORY.len() + 1),
-                        ..BoingPreset::default()
-                    };
-                    preset.set_params(slot, &v);
-                    self.st.boing[slot] = Some(preset);
-                    self.send_boing_slot(slot);
-                    self.refresh_boing_catalog();
-                    self.select_boing_slot(slot);
-                    self.show_toast("Saved: rename it here if you like");
-                }
-                None => self.show_toast("All 4 preset slots are full: delete one first"),
-            }
+        if tap.clicked && self.save_boing_as_new(current) {
+            self.show_toast("Saved: rename it here if you like");
         }
         let factory = current < boing::FACTORY.len();
         let tap = self.touches.button(Id::unique("boing-reset"), reset);

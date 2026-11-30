@@ -91,7 +91,10 @@ impl HumApp {
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .desired_width(edit_rect.width());
-        ui.put(edit_rect, edit);
+        let response = ui.put(edit_rect, edit);
+        if std::mem::take(&mut self.focus_search) {
+            response.request_focus();
+        }
         if !self.search.is_empty() {
             let tap = self.touches.button(Id::unique("search-clear"), clear);
             let c = clear.center();
@@ -186,7 +189,10 @@ impl HumApp {
     fn sound_grid(&mut self, ui: &egui::Ui, p: &egui::Painter, rect: Rect, shown: &[usize]) {
         let id = Id::unique("grid");
         self.touches.claim(id, rect);
-        let rows = shown.len().div_ceil(2);
+        // Two columns on a phone, as many ~230 pt cards as fit on a desktop.
+        let cols = (((rect.width() + CARD_GAP) / (230.0 + CARD_GAP)) as usize).max(2);
+        let cols = if self.desktop { cols } else { 2 };
+        let rows = shown.len().div_ceil(cols);
         let content = rows as f32 * CARD_H + rows.saturating_sub(1) as f32 * CARD_GAP;
         let max_scroll = (content - rect.height()).max(0.0);
 
@@ -233,7 +239,7 @@ impl HumApp {
         });
 
         let clip = p.with_clip_rect(rect);
-        let w = (rect.width() - CARD_GAP) / 2.0;
+        let w = (rect.width() - CARD_GAP * (cols as f32 - 1.0)) / cols as f32;
         let current = self
             .assigned_sound()
             .or_else(|| self.catalog.index_of(&self.st.sound))
@@ -242,8 +248,8 @@ impl HumApp {
         for (n, &index) in shown.iter().enumerate() {
             let r = Rect::from_min_size(
                 pos2(
-                    rect.left() + (n % 2) as f32 * (w + CARD_GAP),
-                    rect.top() - scroll + (n / 2) as f32 * (CARD_H + CARD_GAP),
+                    rect.left() + (n % cols) as f32 * (w + CARD_GAP),
+                    rect.top() - scroll + (n / cols) as f32 * (CARD_H + CARD_GAP),
                 ),
                 vec2(w, CARD_H),
             );

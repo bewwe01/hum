@@ -152,6 +152,17 @@ pub struct HumApp {
 
     /// The screen is wider than tall: tabs on a side rail, wide layouts.
     pub(crate) landscape: bool,
+    /// A desktop window wide enough for the sidebar layout.
+    pub(crate) desktop: bool,
+    /// Computer keys playing notes, and held Stutter / Tape stop keys.
+    pub(crate) key_held: Vec<(egui::Key, crate::keyboard::Held)>,
+    pub(crate) key_stutter: bool,
+    pub(crate) key_tape: bool,
+    /// Ctrl+F: focus the Sounds search field next frame.
+    pub(crate) focus_search: bool,
+    /// MIDI keyboards and the notes they hold.
+    pub(crate) midi: crate::midi::Midi,
+    pub(crate) midi_down: [bool; 128],
     /// The sound and legato setting the engine's live part last got.
     applied_sound: Option<hum_engine::engine::SoundId>,
     applied_mono: Option<bool>,
@@ -181,6 +192,7 @@ impl HumApp {
         *hooks.audio.borrow_mut() = Some(audio);
 
         let status = hooks.audio.borrow().as_ref().map(|a| a.shared.status());
+        let st_midi = st.midi_port.clone();
         let mut app = Self {
             platform,
             hooks,
@@ -228,6 +240,13 @@ impl HumApp {
             rng: 0x2545_F491,
             bpm_repeat_at: 0.0,
             landscape: false,
+            desktop: false,
+            key_held: Vec::new(),
+            key_stutter: false,
+            key_tape: false,
+            focus_search: false,
+            midi: crate::midi::Midi::start(cc.egui_ctx.clone(), st_midi),
+            midi_down: [false; 128],
             applied_sound: None,
             applied_mono: None,
             #[cfg(not(target_os = "android"))]
@@ -376,6 +395,7 @@ impl HumApp {
 
     pub(crate) fn set_keymap_changed(&mut self) {
         self.release_all_keys();
+        self.release_computer_keys();
         self.send(Cmd::SetKeyMap(self.st.keymap()));
     }
 
@@ -550,7 +570,9 @@ impl HumApp {
         let watchdog = self.hooks.watchdog.clone();
         watchdog.enter(Stage::Input);
         self.touches.begin_frame(&ctx);
+        self.key_input(&ctx);
         watchdog.enter(Stage::Audio);
+        self.pump_midi();
         self.pump_audio(&ctx);
         self.poll_export();
         self.apply_live_sound();
@@ -573,6 +595,13 @@ impl HumApp {
         );
 
         self.landscape = safe.width() > safe.height() * 1.15;
+        self.desktop =
+            cfg!(not(target_os = "android")) && safe.width() >= 1000.0 && safe.height() >= 560.0;
+        if self.desktop {
+            self.landscape = true;
+            #[cfg(not(target_os = "android"))]
+            self.remember_window(&ctx);
+        }
         // Landscape screens are short: smaller margins.
         let content = if self.landscape {
             Rect::from_min_max(
@@ -585,7 +614,34 @@ impl HumApp {
 
         // A modal sheet blocks the screen underneath.
         self.touches.set_blocked(self.sheet.is_some());
-        if self.settings_open {
+        if self.desktop {
+            let content = safe.shrink(16.0);
+            let side = Rect::from_min_size(content.min, vec2(232.0, content.height()));
+            let body = Rect::from_min_max(pos2(side.right() + 20.0, content.top()), content.max);
+            self.sidebar(ui.painter(), side);
+            if self.settings_open {
+                // A readable column, not a 1200 pt wide list.
+                let w = body.width().min(760.0);
+                let col = Rect::from_min_size(
+                    pos2(body.center().x - w / 2.0, body.top()),
+                    vec2(w, body.height()),
+                );
+                self.settings_screen(ui, col);
+            } else if self.haze_open {
+                self.haze_screen(ui, body);
+            } else if self.boing_open {
+                self.boing_screen(ui, body);
+            } else if self.roll.is_some() && self.assign_layer.is_none() {
+                self.roll_screen(ui, body);
+            } else {
+                match self.tab {
+                    Tab::Play => self.play_screen(ui, body),
+                    Tab::Sounds => self.sounds_screen(ui, body),
+                    Tab::Loop => self.loop_screen(ui, body),
+                    Tab::Beats => self.beats_screen(ui, body),
+                }
+            }
+        } else if self.settings_open {
             self.settings_screen(ui, content);
         } else if self.haze_open {
             self.haze_screen(ui, content);
@@ -633,10 +689,17 @@ impl HumApp {
         let transport_visible = self.status.running
             && !self.settings_open
             && matches!(self.tab, Tab::Loop | Tab::Beats);
-        if self.touches.any_active() || !self.trail.is_empty() || transport_visible {
+        if self.touches.any_active()
+            || !self.trail.is_empty()
+            || transport_visible
+            || !self.key_held.is_empty()
+        {
             ctx.request_repaint();
         }
-        if self.status.running && self.st.looper.is_some() && self.tab == Tab::Play {
+        if self.status.running
+            && self.st.looper.is_some()
+            && (self.tab == Tab::Play || self.desktop)
+        {
             // The Loop bar shows the playhead.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -845,7 +908,11 @@ impl HumApp {
         let painter = ui.painter().clone();
         let p = &painter;
         p.rect_filled(full, 0.0, theme::alpha(egui::Color32::BLACK, 0.6));
-        let width = safe.width() - 2.0 * theme::PAD;
+        let width = if self.desktop {
+            (safe.width() - 2.0 * theme::PAD).min(600.0)
+        } else {
+            safe.width() - 2.0 * theme::PAD
+        };
         let height = match sheet {
             Sheet::Key => 20.0 + 28.0 + 14.0 + 3.0 * 48.0 + 2.0 * 8.0 + 20.0,
             Sheet::Scale => 20.0 + 28.0 + 14.0 + 7.0 * 48.0 + 6.0 * 6.0 + 20.0,
@@ -859,13 +926,18 @@ impl HumApp {
                 20.0 + 28.0 + 14.0 + 3.0 * 56.0 + 12.0 + 3.0 * 48.0 + 2.0 * 10.0 + 20.0
             }
         };
-        let rect = Rect::from_min_size(
-            pos2(
-                safe.left() + theme::PAD,
-                safe.bottom() - theme::PAD_BOTTOM - height,
-            ),
-            vec2(width, height),
-        );
+        let rect = if self.desktop {
+            // A centred dialog.
+            Rect::from_center_size(safe.center(), vec2(width, height))
+        } else {
+            Rect::from_min_size(
+                pos2(
+                    safe.left() + theme::PAD,
+                    safe.bottom() - theme::PAD_BOTTOM - height,
+                ),
+                vec2(width, height),
+            )
+        };
         widgets::surface(p, rect, 26.0, theme::SURFACE, theme::LINE);
         let inner = rect.shrink(20.0);
         let title = match sheet {
