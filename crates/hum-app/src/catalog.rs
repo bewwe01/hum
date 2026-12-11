@@ -20,13 +20,14 @@ pub enum Group {
     Synth,
     Crystal,
     Boing,
+    Psych,
     Drums,
     World,
     Fx,
 }
 
 impl Group {
-    pub const ALL: [Group; 12] = [
+    pub const ALL: [Group; 13] = [
         Group::Piano,
         Group::Keys,
         Group::Guitar,
@@ -36,6 +37,7 @@ impl Group {
         Group::Synth,
         Group::Crystal,
         Group::Boing,
+        Group::Psych,
         Group::Drums,
         Group::World,
         Group::Fx,
@@ -52,6 +54,7 @@ impl Group {
             Group::Synth => "Synth",
             Group::Crystal => "Crystal",
             Group::Boing => "Boing",
+            Group::Psych => "Psych",
             Group::Drums => "Drums",
             Group::World => "World",
             Group::Fx => "FX",
@@ -62,7 +65,9 @@ impl Group {
     fn glyph(self) -> Wave {
         match self {
             Group::Piano | Group::Keys => Wave::Triangle,
-            Group::Guitar | Group::Strings | Group::Synth | Group::Boing => Wave::Saw,
+            Group::Guitar | Group::Strings | Group::Synth | Group::Boing | Group::Psych => {
+                Wave::Saw
+            }
             Group::Bass | Group::Wind => Wave::Sine,
             Group::World | Group::Crystal => Wave::Square,
             Group::Drums | Group::Fx => Wave::Noise,
@@ -288,6 +293,7 @@ fn boing_instrument(slot: usize, name: &str) -> Instrument {
         // own Synth sounds are in Synth.
         group: match boing::factory_of(slot).map(|f| f.family) {
             Some(boing::Family::Boing) => Group::Boing,
+            Some(boing::Family::Psych) => Group::Psych,
             _ => Group::Synth,
         },
         sound: boing::BASE + slot as SoundId,
@@ -315,7 +321,8 @@ mod tests {
         assert_eq!(sound_for_key("boing:0"), Some(boing::BASE));
         assert_eq!(key_for_sound(boing::BASE + 5), "boing:5");
         assert!(is_valid_key("boing:8"));
-        assert!(!is_valid_key("boing:24"));
+        assert!(is_valid_key("boing:33"));
+        assert!(!is_valid_key("boing:34"));
         let mut c = Catalog::new();
         assert_eq!(c.get("boing:0").name, "GHANAPIANO");
         c.set_boing_user(&[(5, "Mine".into())]);

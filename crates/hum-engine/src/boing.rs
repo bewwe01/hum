@@ -26,9 +26,9 @@ use crate::voice::{Buses, Macros, MAX_BLOCK};
 
 /// Editable parameter slots (each one is a sound): factory presets and
 /// the user's own (see [`USER_SLOTS`]).
-pub const SLOTS: usize = 24;
+pub const SLOTS: usize = 34;
 /// Sound id of slot 0; slot `i` is `BASE + i` (below the SoundFont range).
-pub const BASE: u16 = 1000;
+pub const BASE: u16 = 800;
 /// Factory presets in slots 0..FACTORY.len(); the rest hold user presets.
 const VOICES: usize = 12;
 
@@ -142,9 +142,13 @@ pub mod p {
     pub const VIB_DEPTH: usize = 54;
     pub const VIB_RATE: usize = 55;
     pub const CHORUS: usize = 56;
+    pub const PHASER: usize = 57;
+    pub const PHASER_RATE: usize = 58;
+    pub const F_LFO: usize = 59;
+    pub const F_LFO_RATE: usize = 60;
 }
 
-pub const PARAM_COUNT: usize = 57;
+pub const PARAM_COUNT: usize = 61;
 pub type Params = [f32; PARAM_COUNT];
 
 const WAVES: &[&str] = &["Sine", "Tri", "Saw", "Square"];
@@ -259,6 +263,10 @@ pub static PARAMS: [ParamDef; PARAM_COUNT] = [
     def("vib_depth", "Vibrato", 2, 0.0, 1.0, Semitones, false),
     def("vib_rate", "Vib rate", 2, 0.5, 12.0, Hz, true),
     def("chorus", "Chorus", 6, 0.0, 1.0, Percent, false),
+    def("phaser", "Phaser", 6, 0.0, 1.0, Percent, false),
+    def("phaser_rate", "Phase rate", 6, 0.05, 5.0, Hz, true),
+    def("f_lfo", "Filter LFO", 3, 0.0, 3.0, Octaves, false),
+    def("f_lfo_rate", "LFO rate", 3, 0.05, 10.0, Hz, true),
 ];
 
 /// GHANAPIANO: the reference-matched preset (see the README for how it was
@@ -322,6 +330,10 @@ pub const GHANAPIANO: Params = {
     v[p::VIB_DEPTH] = 0.0;
     v[p::VIB_RATE] = 5.5;
     v[p::CHORUS] = 0.0;
+    v[p::PHASER] = 0.0;
+    v[p::PHASER_RATE] = 0.3;
+    v[p::F_LFO] = 0.0;
+    v[p::F_LFO_RATE] = 0.5;
     v
 };
 
@@ -361,6 +373,8 @@ pub enum Family {
     Boing,
     /// Classic analog synth sounds.
     Classic,
+    /// Psychedelic pop and house sounds (phasers, wobble, glide).
+    Psych,
 }
 
 /// A factory preset: a base and the parameters that differ from it.
@@ -386,6 +400,14 @@ const fn classic(name: &'static str, values: &'static [(usize, f32)]) -> Factory
     }
 }
 
+const fn psych(name: &'static str, values: &'static [(usize, f32)]) -> Factory {
+    Factory {
+        name,
+        family: Family::Psych,
+        values,
+    }
+}
+
 /// Slots of the user's own presets. (Slots 0-3 held the first factory
 /// presets and 4-7 the user's before the classic sounds came; those stay
 /// where they were so saved presets keep their place.)
@@ -396,16 +418,17 @@ pub fn factory_of(slot: usize) -> Option<&'static Factory> {
     match slot {
         0..=3 => FACTORY.get(slot),
         8..=17 => FACTORY.get(slot - 4),
+        24..=33 => FACTORY.get(slot - 10),
         _ => None,
     }
 }
 
 /// The slot of factory preset `index`.
 pub fn factory_slot(index: usize) -> usize {
-    if index < 4 {
-        index
-    } else {
-        index + 4
+    match index {
+        0..=3 => index,
+        4..=13 => index + 4,
+        _ => index + 10,
     }
 }
 
@@ -431,7 +454,7 @@ pub fn slot_base(slot: usize) -> Params {
 /// Factory presets: the four boing sounds (on GHANAPIANO), then the
 /// classic analog sounds (on [`ANALOG`]), in the style of 1970s-80s
 /// polysynths, monosynths and bass machines.
-pub const FACTORY: [Factory; 14] = [
+pub const FACTORY: [Factory; 24] = [
     boing("GHANAPIANO", &[]),
     boing(
         "Boing Deep",
@@ -675,6 +698,205 @@ pub const FACTORY: [Factory; 14] = [
             (p::DRIVE, 0.1),
             (p::REVERB, 0.0),
             (p::VOLUME, 0.67),
+        ],
+    ),
+    // Psych pop and house: original sounds in the spirit of 2020s
+    // psychedelic pop production (phased pads, wobbling leads, glide bass,
+    // house stabs). Not copies of any product's presets.
+    psych(
+        "Runway House",
+        &[
+            (p::WAVE, 3.0),
+            (p::OSC2_LEVEL, 0.5),
+            (p::OSC2_DETUNE, 7.0),
+            (p::OSC2_OCT, 2.0),
+            (p::F_CUTOFF, 900.0),
+            (p::F_RES, 0.3),
+            (p::F_ENV, 2.0),
+            (p::F_DECAY, 0.22),
+            (p::A_DECAY, 0.3),
+            (p::A_SUSTAIN, 0.0),
+            (p::A_RELEASE, 0.2),
+            (p::CHORUS, 0.4),
+            (p::DELAY, 0.25),
+            (p::REVERB, 0.25),
+            (p::VOLUME, 0.75),
+        ],
+    ),
+    psych(
+        "Velvet Phaser Pad",
+        &[
+            (p::OSC2_LEVEL, 0.6),
+            (p::OSC2_DETUNE, 11.0),
+            (p::SUB, 0.2),
+            (p::F_CUTOFF, 1100.0),
+            (p::F_RES, 0.2),
+            (p::A_ATTACK, 0.5),
+            (p::A_SUSTAIN, 0.9),
+            (p::A_RELEASE, 1.5),
+            (p::PHASER, 0.7),
+            (p::PHASER_RATE, 0.15),
+            (p::CHORUS, 0.5),
+            (p::REVERB, 0.4),
+            (p::VOLUME, 0.62),
+        ],
+    ),
+    psych(
+        "Lucid Lead",
+        &[
+            (p::OSC2_LEVEL, 0.55),
+            (p::OSC2_DETUNE, 14.0),
+            (p::F_CUTOFF, 1800.0),
+            (p::F_RES, 0.35),
+            (p::F_ENV, 0.8),
+            (p::A_SUSTAIN, 0.9),
+            (p::A_RELEASE, 0.4),
+            (p::GLIDE, 0.12),
+            (p::VIB_DEPTH, 0.35),
+            (p::VIB_RATE, 4.5),
+            (p::PHASER, 0.4),
+            (p::PHASER_RATE, 0.4),
+            (p::DELAY, 0.3),
+            (p::REVERB, 0.3),
+            (p::VOLUME, 0.66),
+        ],
+    ),
+    psych(
+        "Liquid Bass",
+        &[
+            (p::WAVE, 1.0),
+            (p::OSC2_LEVEL, 0.5),
+            (p::OSC2_DETUNE, 4.0),
+            (p::OSC2_OCT, 1.0),
+            (p::SUB, 0.5),
+            (p::F_CUTOFF, 420.0),
+            (p::F_RES, 0.3),
+            (p::F_ENV, 1.6),
+            (p::F_DECAY, 0.3),
+            (p::A_DECAY, 0.5),
+            (p::A_SUSTAIN, 0.7),
+            (p::A_RELEASE, 0.12),
+            (p::GLIDE, 0.05),
+            (p::DRIVE, 0.25),
+            (p::REVERB, 0.03),
+            (p::VOLUME, 0.75),
+        ],
+    ),
+    psych(
+        "Tape Wobble Keys",
+        &[
+            (p::WAVE, 1.0),
+            (p::SINE, 0.4),
+            (p::FM_AMOUNT, 0.8),
+            (p::FM_RATIO, 2.0),
+            (p::FM_DECAY, 0.4),
+            (p::FM_SUSTAIN, 0.1),
+            (p::F_CUTOFF, 2600.0),
+            (p::F_RES, 0.1),
+            (p::A_DECAY, 1.4),
+            (p::A_SUSTAIN, 0.3),
+            (p::A_RELEASE, 0.5),
+            (p::VIB_DEPTH, 0.12),
+            (p::VIB_RATE, 0.9),
+            (p::PHASER, 0.3),
+            (p::PHASER_RATE, 0.25),
+            (p::CHORUS, 0.4),
+            (p::REVERB, 0.3),
+            (p::VOLUME, 0.72),
+        ],
+    ),
+    psych(
+        "Sunset Strings",
+        &[
+            (p::OSC2_LEVEL, 0.6),
+            (p::OSC2_DETUNE, 16.0),
+            (p::OSC2_OCT, 2.0),
+            (p::F_CUTOFF, 2800.0),
+            (p::F_RES, 0.05),
+            (p::A_ATTACK, 0.35),
+            (p::A_SUSTAIN, 0.95),
+            (p::A_RELEASE, 1.2),
+            (p::VIB_DEPTH, 0.06),
+            (p::PHASER, 0.6),
+            (p::PHASER_RATE, 0.1),
+            (p::CHORUS, 0.8),
+            (p::REVERB, 0.4),
+            (p::VOLUME, 0.58),
+        ],
+    ),
+    psych(
+        "Neon Arp Pluck",
+        &[
+            (p::OSC2_LEVEL, 0.4),
+            (p::OSC2_DETUNE, 8.0),
+            (p::F_CUTOFF, 600.0),
+            (p::F_RES, 0.45),
+            (p::F_ENV, 2.8),
+            (p::F_DECAY, 0.16),
+            (p::A_DECAY, 0.35),
+            (p::A_SUSTAIN, 0.0),
+            (p::A_RELEASE, 0.25),
+            (p::DELAY, 0.45),
+            (p::REVERB, 0.25),
+            (p::VOLUME, 0.75),
+        ],
+    ),
+    psych(
+        "Sweep Chords",
+        &[
+            (p::OSC2_LEVEL, 0.6),
+            (p::OSC2_DETUNE, 9.0),
+            (p::F_CUTOFF, 700.0),
+            (p::F_RES, 0.5),
+            (p::F_LFO, 1.6),
+            (p::F_LFO_RATE, 0.25),
+            (p::A_ATTACK, 0.1),
+            (p::A_SUSTAIN, 0.85),
+            (p::A_RELEASE, 0.8),
+            (p::CHORUS, 0.5),
+            (p::REVERB, 0.35),
+            (p::VOLUME, 0.66),
+        ],
+    ),
+    psych(
+        "Fuzz Bass",
+        &[
+            (p::WAVE, 3.0),
+            (p::SUB, 0.4),
+            (p::F_CUTOFF, 650.0),
+            (p::F_RES, 0.25),
+            (p::F_ENV, 1.2),
+            (p::F_DECAY, 0.25),
+            (p::A_SUSTAIN, 0.75),
+            (p::A_RELEASE, 0.1),
+            (p::DRIVE, 0.6),
+            (p::DIST, 0.3),
+            (p::REVERB, 0.02),
+            (p::VOLUME, 0.6),
+        ],
+    ),
+    psych(
+        "Halo Choir Synth",
+        &[
+            (p::WAVE, 1.0),
+            (p::SINE, 0.5),
+            (p::OSC2_LEVEL, 0.5),
+            (p::OSC2_DETUNE, 12.0),
+            (p::OSC2_OCT, 2.0),
+            (p::F_MODE, 1.0),
+            (p::F_CUTOFF, 1200.0),
+            (p::F_RES, 0.35),
+            (p::F_LFO, 0.6),
+            (p::F_LFO_RATE, 0.12),
+            (p::A_ATTACK, 0.6),
+            (p::A_SUSTAIN, 0.9),
+            (p::A_RELEASE, 1.6),
+            (p::VIB_DEPTH, 0.08),
+            (p::PHASER, 0.5),
+            (p::PHASER_RATE, 0.2),
+            (p::CHORUS, 0.7),
+            (p::REVERB, 0.5),
+            (p::VOLUME, 1.4),
         ],
     ),
 ];
@@ -950,6 +1172,12 @@ struct BVoice {
     tr_lp: f32,
     osc2_phase: f32,
     vib_phase: f32,
+    flfo_phase: f32,
+    ph_phase: f32,
+    /// Phaser: four all-pass stages (x1, y1), coefficient, feedback.
+    ph: [(f32, f32); 4],
+    ph_g: f32,
+    ph_last: f32,
     /// Glide: semitones still to slide (decays to 0).
     glide: f32,
     rng: Rng,
@@ -990,6 +1218,11 @@ impl BVoice {
             tr_lp: 0.0,
             osc2_phase: 0.0,
             vib_phase: 0.0,
+            flfo_phase: 0.0,
+            ph_phase: 0.0,
+            ph: [(0.0, 0.0); 4],
+            ph_g: 0.0,
+            ph_last: 0.0,
             glide: 0.0,
             rng: Rng::new(seed),
             filt: [Svf::default(); 2],
@@ -1024,6 +1257,10 @@ impl BVoice {
         self.tr_lp = 0.0;
         self.osc2_phase = params[p::PHASE] + 0.25;
         self.vib_phase = 0.0;
+        self.flfo_phase = 0.0;
+        self.ph_phase = 0.0;
+        self.ph = [(0.0, 0.0); 4];
+        self.ph_last = 0.0;
         self.glide = s.glide_from;
         self.filt = [Svf::default(); 2];
         self.body = BiquadState::default();
@@ -1274,6 +1511,8 @@ impl BoingSynth {
             };
             let osc2_ratio = (pr[p::OSC2_DETUNE] / 1200.0 + (pr[p::OSC2_OCT] - 1.0)).exp2();
             let vib_inc = pr[p::VIB_RATE] / sr;
+            let flfo_inc = pr[p::F_LFO_RATE] / sr;
+            let ph_inc = pr[p::PHASER_RATE] / sr;
             for i in 0..n {
                 // ---- pitch and control (filter coefficients every 8 samples)
                 let offset = pitch_offset(&pr, v.t, v.released);
@@ -1284,6 +1523,8 @@ impl BoingSynth {
                     0.0
                 };
                 v.vib_phase = (v.vib_phase + vib_inc).fract();
+                v.flfo_phase = (v.flfo_phase + flfo_inc).fract();
+                v.ph_phase = (v.ph_phase + ph_inc).fract();
                 v.glide *= glide_k;
                 let note = f32::from(v.note) + pr[p::TUNE] + offset + pitch + vib + v.glide;
                 let hz = dsp::midi_to_hz(note);
@@ -1291,7 +1532,15 @@ impl BoingSynth {
                 if i % 8 == 0 || v.t == 0.0 {
                     let fenv = (-6.907_755 * v.t / pr[p::F_DECAY].max(1.0e-3)).exp();
                     let track = pr[p::F_TRACK] * (note - 60.0) / 12.0;
-                    let cutoff = (pr[p::F_CUTOFF] * (pr[p::F_ENV] * fenv + track).exp2()).ln();
+                    let lfo = pr[p::F_LFO] * dsp::sine(v.flfo_phase);
+                    let cutoff =
+                        (pr[p::F_CUTOFF] * (pr[p::F_ENV] * fenv + track + lfo).exp2()).ln();
+                    if pr[p::PHASER] > 0.0 {
+                        // All-pass corner sweeping ~250 Hz .. 3.5 kHz.
+                        let fc = 250.0 * 14.0f32.powf(0.5 + 0.5 * dsp::sine(v.ph_phase));
+                        let t = (PI * fc / sr).tan();
+                        v.ph_g = (1.0 - t) / (1.0 + t);
+                    }
                     // The envelope moves the cutoff at once; knob changes glide.
                     v.cutoff = if v.cutoff == 0.0 {
                         cutoff
@@ -1404,6 +1653,20 @@ impl BoingSynth {
                 if pr[p::CLIP] > 0.0 {
                     let d = 1.0 + pr[p::CLIP] * 2.0;
                     y = dsp::soft_sat(y * d) / d.powf(0.6);
+                }
+                // ---- phaser: four swept all-pass stages mixed with the dry
+                // signal make moving notches; a little feedback deepens them.
+                if pr[p::PHASER] > 0.0 {
+                    let g = v.ph_g;
+                    let mut a = y + 0.4 * pr[p::PHASER] * v.ph_last;
+                    for st in v.ph.iter_mut() {
+                        let out = -g * a + st.0 + g * st.1;
+                        st.0 = a;
+                        st.1 = flush(out);
+                        a = out;
+                    }
+                    v.ph_last = a;
+                    y = (y + a * pr[p::PHASER]) / (1.0 + 0.5 * pr[p::PHASER]);
                 }
                 // ---- DC blocker (~10 Hz)
                 let hp = y - v.dc_x + 0.9987 * v.dc_y;

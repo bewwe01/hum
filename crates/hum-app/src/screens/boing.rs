@@ -53,6 +53,8 @@ pub fn format_value(i: usize, v: f32) -> String {
         Unit::Seconds if v < 1.0 => format!("{:.0} ms", v * 1000.0),
         Unit::Seconds => format!("{v:.2} s"),
         Unit::Hz if v >= 1000.0 => format!("{:.1} kHz", v / 1000.0),
+        Unit::Hz if v < 1.0 => format!("{v:.2} Hz"),
+        Unit::Hz if v < 10.0 => format!("{v:.1} Hz"),
         Unit::Hz => format!("{v:.0} Hz"),
         Unit::Db => format!("{v:+.1} dB"),
         Unit::Octaves => format!("{v:+.1} oct"),
@@ -221,6 +223,7 @@ impl HumApp {
             theme::TEXT,
         );
         if tap.clicked {
+            self.preset_tab = Self::preset_tab_of(slot);
             self.sheet = Some(Sheet::BoingPresets);
         }
         let title_x = back.right() + 12.0;
@@ -637,31 +640,60 @@ impl HumApp {
     }
 
     /// The presets the sheet lists: factory ones, then the user's own.
+    /// The presets the sheet lists: one family's factory sounds, or the
+    /// user's own (tab 3).
     fn synth_preset_slots(&self) -> Vec<usize> {
-        let mut slots: Vec<usize> = (0..boing::FACTORY.len()).map(boing::factory_slot).collect();
-        slots.extend(
-            boing::USER_SLOTS
-                .iter()
-                .copied()
-                .filter(|&s| self.st.boing.get(s).is_some_and(Option::is_some)),
-        );
-        slots
+        let family = match self.preset_tab {
+            0 => boing::Family::Boing,
+            1 => boing::Family::Classic,
+            2 => boing::Family::Psych,
+            _ => {
+                return boing::USER_SLOTS
+                    .iter()
+                    .copied()
+                    .filter(|&s| self.st.boing.get(s).is_some_and(Option::is_some))
+                    .collect();
+            }
+        };
+        (0..boing::FACTORY.len())
+            .filter(|&i| boing::FACTORY[i].family == family)
+            .map(boing::factory_slot)
+            .collect()
+    }
+
+    /// The presets tab that holds a slot.
+    pub(crate) fn preset_tab_of(slot: usize) -> u8 {
+        match boing::factory_of(slot).map(|f| f.family) {
+            Some(boing::Family::Boing) => 0,
+            Some(boing::Family::Classic) => 1,
+            Some(boing::Family::Psych) => 2,
+            None => 3,
+        }
     }
 
     fn synth_preset_cols(&self) -> usize {
         if self.landscape {
             5
         } else {
-            3
+            2
         }
     }
 
     pub(crate) fn boing_presets_height(&self) -> f32 {
-        let rows = self
-            .synth_preset_slots()
-            .len()
-            .div_ceil(self.synth_preset_cols()) as f32;
-        20.0 + 28.0 + 14.0 + rows * 40.0 + (rows - 1.0) * 6.0 + 12.0 + 44.0 + 12.0 + 48.0 + 20.0
+        // Tabs, then room for the largest family (10 sounds) so the sheet
+        // keeps its size when switching tabs.
+        let rows = 10usize.div_ceil(self.synth_preset_cols()) as f32;
+        20.0 + 28.0
+            + 14.0
+            + 40.0
+            + 10.0
+            + rows * 40.0
+            + (rows - 1.0) * 6.0
+            + 12.0
+            + 44.0
+            + 12.0
+            + 48.0
+            + 20.0
     }
 
     pub(crate) fn boing_presets_sheet(
@@ -676,7 +708,45 @@ impl HumApp {
         let gap = 6.0;
         let w = (inner.width() - gap * (cols as f32 - 1.0)) / cols as f32;
         let mut close = false;
+        // Family tabs.
+        let tabs = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), 40.0));
+        p.rect_filled(tabs, 20.0, theme::SURFACE_2);
+        let labels = ["Boing", "Classic", "Psych", "Mine"];
+        let tw = (tabs.width() - 6.0) / labels.len() as f32;
+        for (i, label) in labels.iter().enumerate() {
+            let r = Rect::from_min_size(
+                pos2(tabs.left() + 3.0 + i as f32 * tw, tabs.top() + 3.0),
+                vec2(tw, 34.0),
+            );
+            let tap = self.touches.button(Id::unique(("synth-tab", i)), r);
+            let on = usize::from(self.preset_tab) == i;
+            if on {
+                p.rect_filled(r, 17.0, theme::VIOLET);
+            }
+            theme::text(
+                p,
+                r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                inter(13.0, if on { 700 } else { 500 }),
+                if on { theme::ON_VIOLET } else { theme::TEXT },
+            );
+            if tap.clicked {
+                self.preset_tab = i as u8;
+            }
+        }
+        let top = top + 50.0;
         let shown = self.synth_preset_slots();
+        if shown.is_empty() {
+            theme::text(
+                p,
+                pos2(inner.left(), top + 20.0),
+                Align2::LEFT_CENTER,
+                "No presets of your own yet: Save as new keeps one here.",
+                inter(13.0, 400),
+                theme::MUTED,
+            );
+        }
         for (k, &slot) in shown.iter().enumerate() {
             let r = Rect::from_min_size(
                 pos2(
@@ -726,7 +796,7 @@ impl HumApp {
                 }
             }
         }
-        let rows = shown.len().div_ceil(cols);
+        let rows = 10usize.div_ceil(cols);
         let mut y = top + rows as f32 * (40.0 + gap) - gap + 12.0;
         // Name field (user presets) or a note (factory presets).
         let field = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 44.0));

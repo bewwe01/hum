@@ -206,13 +206,16 @@ fn arrange(app: &mut HumApp, step: usize) {
             app.sheet = None;
             app.close_roll();
             app.tab = Tab::Play;
-            if let Some(i) = app.catalog.index_of("boing:12") {
+            if let Some(i) = app.catalog.index_of("boing:25") {
                 app.select_sound(i);
             }
             app.boing_open = true;
             app.boing_section = 2;
         }
-        _ => app.sheet = Some(Sheet::BoingPresets),
+        _ => {
+            app.preset_tab = 2;
+            app.sheet = Some(Sheet::BoingPresets);
+        }
     }
 }
 

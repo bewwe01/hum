@@ -108,6 +108,8 @@ pub struct HumApp {
     /// The Synth editor is open, on this section.
     pub(crate) boing_open: bool,
     pub(crate) boing_section: usize,
+    /// Synth presets sheet: which family tab is shown.
+    pub(crate) preset_tab: u8,
     /// Last knob tapped and when (double tap resets it).
     pub(crate) boing_tap: (usize, f64),
     /// The performance buttons were drawn this frame.
@@ -219,6 +221,7 @@ impl HumApp {
             roll: None,
             boing_open: false,
             boing_section: 2,
+            preset_tab: 0,
             boing_tap: (usize::MAX, 0.0),
             sheet: None,
             status: status.expect("audio host was just created"),
