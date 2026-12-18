@@ -26,7 +26,7 @@ use crate::voice::{Buses, Macros, MAX_BLOCK};
 
 /// Editable parameter slots (each one is a sound): factory presets and
 /// the user's own (see [`USER_SLOTS`]).
-pub const SLOTS: usize = 34;
+pub const SLOTS: usize = 35;
 /// Sound id of slot 0; slot `i` is `BASE + i` (below the SoundFont range).
 pub const BASE: u16 = 800;
 /// Factory presets in slots 0..FACTORY.len(); the rest hold user presets.
@@ -146,15 +146,17 @@ pub mod p {
     pub const PHASER_RATE: usize = 58;
     pub const F_LFO: usize = 59;
     pub const F_LFO_RATE: usize = 60;
+    pub const SUB_WAVE: usize = 61;
 }
 
-pub const PARAM_COUNT: usize = 61;
+pub const PARAM_COUNT: usize = 62;
 pub type Params = [f32; PARAM_COUNT];
 
 const WAVES: &[&str] = &["Sine", "Tri", "Saw", "Square"];
 const MOD_WAVES: &[&str] = &["Sine", "Tri"];
 const MODES: &[&str] = &["Low", "Band", "High"];
 const OCTAVES: &[&str] = &["-1", "0", "+1"];
+const SUB_WAVES: &[&str] = &["Sine", "Square"];
 
 const fn def(
     key: &'static str,
@@ -267,6 +269,7 @@ pub static PARAMS: [ParamDef; PARAM_COUNT] = [
     def("phaser_rate", "Phase rate", 6, 0.05, 5.0, Hz, true),
     def("f_lfo", "Filter LFO", 3, 0.0, 3.0, Octaves, false),
     def("f_lfo_rate", "LFO rate", 3, 0.05, 10.0, Hz, true),
+    choice("sub_wave", "Sub wave", 0, SUB_WAVES),
 ];
 
 /// GHANAPIANO: the reference-matched preset (see the README for how it was
@@ -334,6 +337,7 @@ pub const GHANAPIANO: Params = {
     v[p::PHASER_RATE] = 0.3;
     v[p::F_LFO] = 0.0;
     v[p::F_LFO_RATE] = 0.5;
+    v[p::SUB_WAVE] = 0.0;
     v
 };
 
@@ -418,7 +422,7 @@ pub fn factory_of(slot: usize) -> Option<&'static Factory> {
     match slot {
         0..=3 => FACTORY.get(slot),
         8..=17 => FACTORY.get(slot - 4),
-        24..=33 => FACTORY.get(slot - 10),
+        24..=34 => FACTORY.get(slot - 10),
         _ => None,
     }
 }
@@ -454,7 +458,7 @@ pub fn slot_base(slot: usize) -> Params {
 /// Factory presets: the four boing sounds (on GHANAPIANO), then the
 /// classic analog sounds (on [`ANALOG`]), in the style of 1970s-80s
 /// polysynths, monosynths and bass machines.
-pub const FACTORY: [Factory; 24] = [
+pub const FACTORY: [Factory; 25] = [
     boing("GHANAPIANO", &[]),
     boing(
         "Boing Deep",
@@ -897,6 +901,44 @@ pub const FACTORY: [Factory; 24] = [
             (p::CHORUS, 0.7),
             (p::REVERB, 0.5),
             (p::VOLUME, 1.4),
+        ],
+    ),
+    // JUNO-60: modelled on the Roland Juno-60's voice architecture, set up
+    // as its classic resonant bass. One DCO: saw plus the square sub an
+    // octave down; a 24 dB resonant low-pass with key follow; ONE envelope
+    // for filter and amp (fast attack, medium decay, low-medium sustain,
+    // short release); no velocity (the Juno-60 has none); a slow, very
+    // subtle LFO on pitch and cutoff; light saturation; chorus off.
+    // The filter envelope here decays to zero, so the Juno's sustain is
+    // folded in: cutoff = base * 2^(env * S) and env depth = env * (1 - S).
+    classic(
+        "JUNO-60",
+        &[
+            (p::WAVE, 2.0),
+            (p::OSC_LEVEL, 0.7),
+            (p::SUB, 0.4),
+            (p::SUB_WAVE, 1.0),
+            (p::F_MODE, 0.0),
+            // Base 330 Hz, env +3 oct, sustain 0.3: 330 * 2^0.9 = 616 Hz.
+            (p::F_CUTOFF, 616.0),
+            (p::F_ENV, 2.1),
+            (p::F_DECAY, 0.55),
+            (p::F_RES, 0.68),
+            (p::F_TRACK, 0.5),
+            (p::A_ATTACK, 0.002),
+            (p::A_DECAY, 0.55),
+            (p::A_SUSTAIN, 0.3),
+            (p::A_RELEASE, 0.12),
+            (p::A_CURVE, 1.0),
+            (p::VELOCITY, 0.0),
+            (p::VIB_DEPTH, 0.04),
+            (p::VIB_RATE, 4.5),
+            (p::F_LFO, 0.06),
+            (p::F_LFO_RATE, 4.5),
+            (p::DRIVE, 0.15),
+            (p::CHORUS, 0.0),
+            (p::REVERB, 0.04),
+            (p::VOLUME, 0.9),
         ],
     ),
 ];
@@ -1571,7 +1613,13 @@ impl BoingSynth {
                     _ => dsp::pulse(ph, dt, 0.5),
                 };
                 let sine_layer = dsp::sine(v.phase);
-                let sub = dsp::sine(v.sub_phase);
+                // Sine sub, or a square an octave down (as on 80s
+                // polysynths' sub oscillators).
+                let sub = if pr[p::SUB_WAVE] >= 0.5 {
+                    dsp::pulse(v.sub_phase, dt * 0.5, 0.5)
+                } else {
+                    dsp::sine(v.sub_phase)
+                };
                 let mut osc =
                     pr[p::OSC_LEVEL] * carrier + pr[p::SINE] * sine_layer + pr[p::SUB] * sub;
                 if pr[p::OSC2_LEVEL] > 0.0 {

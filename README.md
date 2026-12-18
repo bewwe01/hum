@@ -4,7 +4,7 @@ A synth and instrument playground for complete beginners. Open it, pick a
 sound, play. Notes can be locked to a scale, so nothing sounds wrong.
 Runs on Android (an APK for arm64 phones) and Windows (`Hum.exe`).
 
-- **238 sounds:** pianos, keys, guitars, basses, strings, brass and wind,
+- **239 sounds:** pianos, keys, guitars, basses, strings, brass and wind,
   choirs, world instruments and 13 drum kits from the bundled GeneralUser
   GS SoundFont, plus Hum's own 73 synth sounds: an Ocarina, the **Crystal**
   pack (12 eerie, broken, euphoric sounds in the witch house mood) and an
@@ -19,7 +19,9 @@ Runs on Android (an APK for arm64 phones) and Windows (`Hum.exe`).
   start from the closest classic sound. Factory sounds: ten classic analog
   sounds in the style of 70s-80s poly- and monosynths (Analog Brass, Chorus
   Pad, String Machine, Fat Bass, Mono Lead, Acid Line, Growl, Poly Keys,
-  Dream Sweep, Round Bass; in Sounds → Synth), ten psychedelic-pop and
+  Dream Sweep, Round Bass, and **JUNO-60**: a resonant bass modelled on the
+  Roland Juno-60's voice, with saw plus a square sub, a 24 dB resonant
+  low-pass and one envelope for filter and amp; in Sounds → Synth), ten psychedelic-pop and
   house sounds (Runway House, Velvet Phaser Pad, Lucid Lead, Liquid Bass,
   Tape Wobble Keys, Sunset Strings, Neon Arp Pluck, Sweep Chords, Fuzz
   Bass, Halo Choir Synth; in Sounds → Psych; original sounds in the spirit

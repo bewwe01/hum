@@ -661,6 +661,18 @@ impl HumApp {
             .collect()
     }
 
+    /// The most presets one tab can show (sizes the sheet so it keeps its
+    /// height when switching tabs).
+    fn largest_preset_tab() -> usize {
+        use boing::Family;
+        [Family::Boing, Family::Classic, Family::Psych]
+            .iter()
+            .map(|f| boing::FACTORY.iter().filter(|x| x.family == *f).count())
+            .chain([boing::USER_SLOTS.len()])
+            .max()
+            .unwrap_or(10)
+    }
+
     /// The presets tab that holds a slot.
     pub(crate) fn preset_tab_of(slot: usize) -> u8 {
         match boing::factory_of(slot).map(|f| f.family) {
@@ -680,9 +692,8 @@ impl HumApp {
     }
 
     pub(crate) fn boing_presets_height(&self) -> f32 {
-        // Tabs, then room for the largest family (10 sounds) so the sheet
-        // keeps its size when switching tabs.
-        let rows = 10usize.div_ceil(self.synth_preset_cols()) as f32;
+        // Tabs, then room for the largest tab.
+        let rows = Self::largest_preset_tab().div_ceil(self.synth_preset_cols()) as f32;
         20.0 + 28.0
             + 14.0
             + 40.0
@@ -796,7 +807,7 @@ impl HumApp {
                 }
             }
         }
-        let rows = 10usize.div_ceil(cols);
+        let rows = Self::largest_preset_tab().div_ceil(cols);
         let mut y = top + rows as f32 * (40.0 + gap) - gap + 12.0;
         // Name field (user presets) or a note (factory presets).
         let field = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 44.0));

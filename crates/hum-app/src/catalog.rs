@@ -322,7 +322,8 @@ mod tests {
         assert_eq!(key_for_sound(boing::BASE + 5), "boing:5");
         assert!(is_valid_key("boing:8"));
         assert!(is_valid_key("boing:33"));
-        assert!(!is_valid_key("boing:34"));
+        assert!(is_valid_key("boing:34"));
+        assert!(!is_valid_key("boing:35"));
         let mut c = Catalog::new();
         assert_eq!(c.get("boing:0").name, "GHANAPIANO");
         c.set_boing_user(&[(5, "Mine".into())]);
