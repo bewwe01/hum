@@ -45,6 +45,11 @@ Runs on Android (an APK for arm64 phones) and Windows (`Hum.exe`).
   layer has its own set too (the FX button in the piano roll or the layer's
   sheet), so only that instrument is affected. *Haunted* turns on a dark
   mix at once. Exports include them.
+- **Copy notes between layers:** select notes in the piano roll (Select
+  tool, or long-press and drag) and a bar appears: *Copy*, then open another
+  layer and *Paste* (same beat positions, still selected so you can move
+  them), or *To layer…* to copy them straight into another layer or a new
+  one with the same sound. Ctrl+C / Ctrl+V on Windows.
 - **Several layers, one instrument:** *Copy layer* (layer sheet) and *New
   layer with this sound* (piano roll Tools) make another layer with the
   same sound, mix and FX.
@@ -114,6 +119,7 @@ the phone layouts.
 | F1 … F7 | Play, Sounds, Loop, Beats, Piano roll, Synth, FX |
 | Space | Loop (capture what you just played) |
 | Ctrl+Z / Ctrl+Y | undo / redo (loop layers, or the piano roll when it is open) |
+| Ctrl+C / Ctrl+V | copy / paste selected notes in the piano roll |
 | Ctrl+F | search sounds |
 | Ctrl+S | save the current Synth sound as a new preset |
 | hold 1 / hold 4 | Stutter / Tape stop |

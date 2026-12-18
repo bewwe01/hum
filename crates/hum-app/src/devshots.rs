@@ -168,6 +168,7 @@ fn arrange(app: &mut HumApp, step: usize) {
         12 => {
             app.tab = Tab::Loop;
             app.open_roll(1);
+            app.roll_select_first(3);
             app.send(Cmd::LoopPlay(true));
         }
         13 => app.sheet = Some(Sheet::RollTools),

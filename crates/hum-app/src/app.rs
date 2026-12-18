@@ -75,6 +75,8 @@ pub enum Sheet {
     BoingPresets,
     /// Loop length for a first, drawn layer.
     NewLayer,
+    /// Piano roll: the layer to copy the selected notes to.
+    SendNotes,
     /// Mix settings for one loop layer.
     Layer(usize),
 }
@@ -93,8 +95,12 @@ pub struct HumApp {
     pub(crate) settings_open: bool,
     /// The FX screen is open, for the whole mix or a loop layer.
     pub(crate) fx_open: Option<crate::screens::FxTarget>,
-    /// Open the piano roll on this layer next frame.
+    /// Open the piano roll on this layer next frame (and paste the copied
+    /// notes into it when `paste_on_open`).
     pub(crate) pending_roll: Option<usize>,
+    pub(crate) paste_on_open: bool,
+    /// Notes copied in the piano roll.
+    pub(crate) roll_clip: Vec<crate::roll::RNote>,
     /// The mix FX the engine last got.
     applied_fx: Option<hum_engine::fxchain::FxAmounts>,
     /// Performance buttons: Drag is on, Stutter / Tape stop are held.
@@ -212,6 +218,8 @@ impl HumApp {
             settings_open: false,
             fx_open: None,
             pending_roll: None,
+            paste_on_open: false,
+            roll_clip: Vec::new(),
             applied_fx: None,
             drag_on: false,
             stutter_held: false,
@@ -615,6 +623,17 @@ impl HumApp {
         if let Some(slot) = self.pending_roll.take() {
             self.roll = None;
             self.open_roll(slot);
+            if std::mem::take(&mut self.paste_on_open) {
+                if let Some(mut r) = self.roll.take() {
+                    let n = self.roll_paste(&mut r);
+                    self.roll = Some(r);
+                    self.show_toast(&format!(
+                        "Copied {n} note{} to Layer {}",
+                        if n == 1 { "" } else { "s" },
+                        slot + 1
+                    ));
+                }
+            }
         }
         self.handle_back(&ctx);
 
@@ -954,6 +973,7 @@ impl HumApp {
             Sheet::ConfirmClearAll => 20.0 + 28.0 + 8.0 + 40.0 + 16.0 + 48.0 + 20.0,
             Sheet::BeatStyle => 20.0 + 28.0 + 14.0 + 3.0 * 64.0 + 4.0 + 56.0 + 20.0,
             Sheet::RollTools => self.roll_tools_height(),
+            Sheet::SendNotes => self.send_notes_height(),
             Sheet::BoingPresets => self.boing_presets_height(),
             Sheet::NewLayer => 20.0 + 28.0 + 8.0 + 40.0 + 16.0 + 48.0 + 20.0,
             Sheet::Layer(_) if self.landscape => 20.0 + 28.0 + 14.0 + 3.0 * 56.0 + 20.0,
@@ -981,6 +1001,7 @@ impl HumApp {
             Sheet::ConfirmClearAll => "Clear all layers?",
             Sheet::BeatStyle => "Beat styles",
             Sheet::RollTools => "Tools",
+            Sheet::SendNotes => "Copy notes to",
             Sheet::BoingPresets => "Synth presets",
             Sheet::NewLayer => "Draw a layer",
             Sheet::Layer(_) => "",
@@ -1016,6 +1037,11 @@ impl HumApp {
             }
             Sheet::RollTools => {
                 if self.roll_tools_sheet(p, inner, top) {
+                    close = true;
+                }
+            }
+            Sheet::SendNotes => {
+                if self.send_notes_sheet(p, inner, top) {
                     close = true;
                 }
             }

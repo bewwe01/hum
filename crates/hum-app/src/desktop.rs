@@ -388,6 +388,9 @@ impl HumApp {
                 self.nav(Nav::Tab(Tab::Sounds));
                 self.focus_search = true;
             }
+            Key::C | Key::V if self.roll.is_some() && self.assign_layer.is_none() => {
+                self.roll_clipboard_key(key == Key::V);
+            }
             Key::S => match self.boing_slot() {
                 Some(slot) => {
                     if self.save_boing_as_new(slot) {

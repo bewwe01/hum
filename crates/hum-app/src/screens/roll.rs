@@ -425,9 +425,11 @@ impl HumApp {
             return;
         }
         self.roll_tool_row(&p, &a, &mut r);
+        let bar_down = self.roll_bar_input(&a, &mut r);
         self.roll_input(ui, &a, &mut r, steps);
         self.roll_velocity(&p, &a, &mut r);
         self.roll_draw(&p, &a, &r, steps);
+        self.roll_bar_draw(&p, &a, &r, &bar_down);
         self.roll = Some(r);
         if self.status.running {
             self.repaint.request_repaint();
@@ -1813,5 +1815,327 @@ impl HumApp {
             }
         }
         picked
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Copying notes between layers
+
+/// Buttons on the selection bar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarAction {
+    Copy,
+    Send,
+    Paste,
+}
+
+impl HumApp {
+    /// The selection bar over the grid (shown while notes are selected or
+    /// something is copied): its rect and its buttons.
+    fn roll_bar_layout(
+        a: &Areas,
+        r: &RollUi,
+        clip: usize,
+    ) -> Option<(Rect, Vec<(BarAction, Rect)>)> {
+        let selected = r.notes.iter().any(|n| n.sel);
+        if !selected && clip == 0 {
+            return None;
+        }
+        let mut actions = Vec::new();
+        if selected {
+            actions.push(BarAction::Copy);
+            actions.push(BarAction::Send);
+        }
+        if clip > 0 {
+            actions.push(BarAction::Paste);
+        }
+        let bw = 92.0;
+        let room = a.grid.width() - 16.0;
+        let buttons_w = actions.len() as f32 * (bw + 6.0) + 6.0;
+        // The "N selected" label gives way on a narrow grid.
+        let label_w = if selected && 96.0 + buttons_w <= room {
+            96.0
+        } else {
+            0.0
+        };
+        let w = (label_w + actions.len() as f32 * (bw + 6.0) + 6.0).min(a.grid.width() - 16.0);
+        let bar = Rect::from_center_size(
+            pos2(a.grid.center().x, a.grid.bottom() - 34.0),
+            vec2(w, 48.0),
+        );
+        let bw = ((w - label_w - 6.0) / actions.len() as f32 - 6.0).max(40.0);
+        let buttons = actions
+            .into_iter()
+            .enumerate()
+            .map(|(i, act)| {
+                let x = bar.left() + label_w + 6.0 + i as f32 * (bw + 6.0);
+                (
+                    act,
+                    Rect::from_min_size(pos2(x, bar.top() + 6.0), vec2(bw, 36.0)),
+                )
+            })
+            .collect();
+        Some((bar, buttons))
+    }
+
+    /// Handle the selection bar's buttons (before the grid takes touches).
+    /// Returns the buttons held down, for drawing.
+    fn roll_bar_input(&mut self, a: &Areas, r: &mut RollUi) -> Vec<BarAction> {
+        let Some((bar, buttons)) = Self::roll_bar_layout(a, r, self.roll_clip.len()) else {
+            return Vec::new();
+        };
+        // The bar's background swallows touches so they don't draw notes.
+        self.touches.claim(Id::unique("roll-bar"), bar);
+        let mut down = Vec::new();
+        for (act, rect) in buttons {
+            let tap = self
+                .touches
+                .button(Id::unique(("roll-bar", act as u8)), rect);
+            if tap.down {
+                down.push(act);
+            }
+            if tap.clicked {
+                match act {
+                    BarAction::Copy => {
+                        let n = self.roll_copy(r);
+                        self.show_toast(&format!(
+                            "Copied {n} note{}: open another layer and tap Paste",
+                            if n == 1 { "" } else { "s" }
+                        ));
+                    }
+                    BarAction::Send => {
+                        self.roll_copy(r);
+                        self.sheet = Some(Sheet::SendNotes);
+                    }
+                    BarAction::Paste => {
+                        let n = self.roll_paste(r);
+                        self.show_toast(&format!(
+                            "Pasted {n} note{}",
+                            if n == 1 { "" } else { "s" }
+                        ));
+                    }
+                }
+            }
+        }
+        down
+    }
+
+    fn roll_bar_draw(&self, p: &Painter, a: &Areas, r: &RollUi, down: &[BarAction]) {
+        let Some((bar, buttons)) = Self::roll_bar_layout(a, r, self.roll_clip.len()) else {
+            return;
+        };
+        widgets::glow(p, bar, 24.0, theme::alpha(egui::Color32::BLACK, 0.5), 16.0);
+        widgets::surface(p, bar, 24.0, theme::SURFACE_3, theme::VIOLET);
+        let selected = r.notes.iter().filter(|n| n.sel).count();
+        let first = buttons.first().map_or(bar.right(), |(_, r)| r.left());
+        if selected > 0 && first - bar.left() > 60.0 {
+            theme::text(
+                p,
+                pos2(bar.left() + 16.0, bar.center().y),
+                Align2::LEFT_CENTER,
+                &format!("{selected} selected"),
+                inter(13.0, 600),
+                theme::TEXT,
+            );
+        }
+        for (act, rect) in buttons {
+            let label = match act {
+                BarAction::Copy => "Copy",
+                BarAction::Send => "To layer…",
+                BarAction::Paste => "Paste",
+            };
+            let pressed = down.contains(&act);
+            let (fill, border, color) = if act == BarAction::Paste {
+                (theme::AMBER, theme::AMBER_LIGHT, theme::ON_AMBER)
+            } else {
+                (theme::SURFACE, theme::LINE, theme::TEXT)
+            };
+            widgets::surface(p, rect, 18.0, widgets::pressed(fill, pressed), border);
+            let text = theme::fit(p, label, inter(13.0, 600), rect.width() - 8.0);
+            theme::text(
+                p,
+                rect.center(),
+                Align2::CENTER_CENTER,
+                &text,
+                inter(13.0, 600),
+                color,
+            );
+        }
+    }
+
+    /// Select the first `n` notes (screenshots).
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn roll_select_first(&mut self, n: usize) {
+        if let Some(r) = self.roll.as_mut() {
+            for (i, note) in r.notes.iter_mut().enumerate() {
+                note.sel = i < n;
+            }
+        }
+    }
+
+    /// Put the selected notes on the clipboard. Returns how many.
+    pub(crate) fn roll_copy(&mut self, r: &RollUi) -> usize {
+        self.roll_clip = r
+            .notes
+            .iter()
+            .filter(|n| n.sel)
+            .map(|n| RNote { sel: false, ..*n })
+            .collect();
+        self.roll_clip.len()
+    }
+
+    /// Add the clipboard's notes at the same beat positions; they become
+    /// the selection so they can be moved at once. Returns how many.
+    pub(crate) fn roll_paste(&mut self, r: &mut RollUi) -> usize {
+        let steps = self.loop_steps();
+        let clip: Vec<RNote> = self
+            .roll_clip
+            .iter()
+            .filter(|n| n.start < steps)
+            .copied()
+            .collect();
+        if clip.is_empty() {
+            return 0;
+        }
+        self.roll_snapshot(r);
+        for n in r.notes.iter_mut() {
+            n.sel = false;
+        }
+        for n in &clip {
+            r.notes.push(RNote { sel: true, ..*n });
+        }
+        if !r.drums && r.notes.iter().any(|n| r.row_of(n.pitch).is_none()) {
+            r.all_rows = true;
+            self.roll_rows(r);
+        }
+        self.roll_commit(r);
+        clip.len()
+    }
+
+    /// Ctrl+C / Ctrl+V in the piano roll. Returns false if it isn't open.
+    pub(crate) fn roll_clipboard_key(&mut self, paste: bool) -> bool {
+        let Some(mut r) = self.roll.take() else {
+            return false;
+        };
+        if paste {
+            let n = self.roll_paste(&mut r);
+            self.show_toast(&format!("Pasted {n} note{}", if n == 1 { "" } else { "s" }));
+        } else {
+            let n = self.roll_copy(&r);
+            if n == 0 {
+                self.show_toast("Select notes first (Select tool, or long-press and drag)");
+            } else {
+                self.show_toast(&format!("Copied {n} note{}", if n == 1 { "" } else { "s" }));
+            }
+        }
+        self.roll = Some(r);
+        true
+    }
+
+    pub(crate) fn send_notes_height(&self) -> f32 {
+        let rows = hum_engine::engine::LAYERS.div_ceil(2) as f32;
+        20.0 + 28.0 + 14.0 + rows * 52.0 + 4.0 + 52.0 + 20.0
+    }
+
+    /// "Copy to layer": pick a layer; its piano roll opens with the copied
+    /// notes pasted. Returns true when the sheet should close.
+    pub(crate) fn send_notes_sheet(&mut self, p: &Painter, inner: Rect, top: f32) -> bool {
+        let Some(from) = self.roll.as_ref().map(|r| r.slot) else {
+            return true;
+        };
+        let gap = 8.0;
+        let w = (inner.width() - gap) / 2.0;
+        let mut close = false;
+        for slot in 0..hum_engine::engine::LAYERS {
+            let r = Rect::from_min_size(
+                pos2(
+                    inner.left() + (slot % 2) as f32 * (w + gap),
+                    top + (slot / 2) as f32 * 52.0,
+                ),
+                vec2(w, 44.0),
+            );
+            let Some(layer) = self.layer(slot).cloned() else {
+                widgets::dashed_round_rect(p, r, 22.0, egui::Stroke::new(1.0, theme::DASHED_EMPTY));
+                theme::text(
+                    p,
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    &format!("Layer {} · empty", slot + 1),
+                    inter(12.0, 500),
+                    theme::MUTED,
+                );
+                continue;
+            };
+            let this = slot == from;
+            let tap = self.touches.button(Id::unique(("send-notes", slot)), r);
+            widgets::surface(
+                p,
+                r,
+                22.0,
+                widgets::pressed(
+                    if this {
+                        theme::SURFACE
+                    } else {
+                        theme::SURFACE_2
+                    },
+                    tap.down,
+                ),
+                theme::LINE,
+            );
+            p.circle_filled(
+                pos2(r.left() + 18.0, r.center().y),
+                5.0,
+                crate::screens::layer_color(slot),
+            );
+            let name = self.catalog.get(&layer.sound).name;
+            let label = if this {
+                format!("Layer {} (this one)", slot + 1)
+            } else {
+                format!("Layer {} · {name}", slot + 1)
+            };
+            let label = theme::fit(p, &label, inter(13.0, 600), r.width() - 40.0);
+            theme::text(
+                p,
+                pos2(r.left() + 32.0, r.center().y),
+                Align2::LEFT_CENTER,
+                &label,
+                inter(13.0, 600),
+                if this { theme::MUTED } else { theme::TEXT },
+            );
+            if tap.clicked && !this {
+                self.pending_roll = Some(slot);
+                self.paste_on_open = true;
+                close = true;
+            }
+        }
+        let rows = hum_engine::engine::LAYERS.div_ceil(2) as f32;
+        let new = Rect::from_min_size(
+            pos2(inner.left(), top + rows * 52.0 + 4.0),
+            vec2(inner.width(), 48.0),
+        );
+        let tap = self.touches.button(Id::unique("send-notes-new"), new);
+        widgets::surface(
+            p,
+            new,
+            24.0,
+            widgets::pressed(theme::AMBER, tap.down),
+            theme::AMBER_LIGHT,
+        );
+        theme::text(
+            p,
+            new.center(),
+            Align2::CENTER_CENTER,
+            "+ New layer with this sound",
+            inter(14.0, 600),
+            theme::ON_AMBER,
+        );
+        if tap.clicked {
+            if let Some(slot) = self.duplicate_layer(from, false) {
+                self.pending_roll = Some(slot);
+                self.paste_on_open = true;
+            }
+            close = true;
+        }
+        close
     }
 }
